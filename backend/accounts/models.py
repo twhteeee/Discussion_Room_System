@@ -16,3 +16,18 @@ class User(AbstractUser):
 
     def __str__(self):
         return self.email
+
+class FaceEmbedding(models.Model):
+    """A face 'fingerprint' (list of numbers) produced by the face recognition model.
+    We store the numbers, not the photo, which is better for privacy (PDPA)."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="face_embeddings")
+    vector = models.JSONField()                                  # e.g. 512 floats from ArcFace
+    model_name = models.CharField(max_length=50, default="arcface_v1")  # must match the model on the Pi
+    consent_given = models.BooleanField(default=False)           # student agreed to biometric use
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user.email} | {self.model_name} | {self.created_at:%d %b %Y}"

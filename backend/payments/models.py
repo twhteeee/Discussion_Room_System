@@ -1,3 +1,30 @@
 from django.db import models
 
-# Create your models here.
+from bookings.models import Booking
+
+
+class Payment(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"            # waiting for student to pay
+        SUCCESS = "SUCCESS", "Success"            # deposit received
+        FAILED = "FAILED", "Failed"
+        REFUNDED = "REFUNDED", "Refunded"         # deposit returned after session
+        FORFEITED = "FORFEITED", "Forfeited"      # kept due to no-show / rule violation
+
+    # ForeignKey (not OneToOne) so a booking can have several attempts, e.g. one failed then one success
+    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name="payments")
+    amount = models.DecimalField(max_digits=8, decimal_places=2)
+    currency = models.CharField(max_length=3, default="MYR")
+    method = models.CharField(max_length=20, default="TNG")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    gateway_ref = models.CharField(max_length=100, unique=True, null=True, blank=True)  # transaction ID from the gateway
+    raw_response = models.JSONField(null=True, blank=True)    # full gateway callback, useful for debugging
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    refunded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.booking_id} | RM{self.amount} | {self.status}"
