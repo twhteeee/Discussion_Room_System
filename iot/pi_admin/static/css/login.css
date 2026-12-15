@@ -1,0 +1,12 @@
+.login-card {
+  max-width: 360px;
+  margin: 60px auto;
+}
+.login-card h2 {
+  margin-top: 0;
+  font-size: 20px;
+}
+.login-card input,
+.login-card button {
+  width: 100%;
+}

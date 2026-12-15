@@ -1,0 +1,184 @@
+{% extends "base.html" %} {% block head %}
+<link
+  rel="stylesheet"
+  href="{{ url_for('static', filename='css/dashboard.css') }}"
+/>
+{% endblock %} {% block content %}
+<div class="stats">
+  <div class="card stat">
+    <div class="label">This Pi's room</div>
+    <div class="value">{{ this_room }}</div>
+  </div>
+  <div class="card stat">
+    <div class="label">Scans today</div>
+    <div class="value">{{ stats.total }}</div>
+  </div>
+  <div class="card stat">
+    <div class="label">Successful today</div>
+    <div class="value ok">{{ stats.success }}</div>
+  </div>
+  <div class="card stat">
+    <div class="label">Failed today</div>
+    <div class="value bad">{{ stats.failed }}</div>
+  </div>
+</div>
+
+<div class="card">
+  <form class="filters" method="get">
+    <label
+      >Date
+      <input type="date" name="date" value="{{ filters.date }}" />
+    </label>
+    <label
+      >Status
+      <select name="status">
+        <option value="">All</option>
+        <option
+          value="SUCCESS"
+          {%
+          if
+          filters.status=""
+          ="SUCCESS"
+          %}selected{%
+          endif
+          %}
+        >
+          Successful
+        </option>
+        <option
+          value="FAILED"
+          {%
+          if
+          filters.status=""
+          ="FAILED"
+          %}selected{%
+          endif
+          %}
+        >
+          Failed
+        </option>
+      </select>
+    </label>
+    <label
+      >Room
+      <select name="room">
+        <option value="">All</option>
+        {% for r in rooms %}
+        <option
+          value="{{ r }}"
+          {%
+          if
+          filters.room=""
+          ="r"
+          %}selected{%
+          endif
+          %}
+        >
+          {{ r }}
+        </option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Filter</button>
+    <a class="btn secondary" href="{{ url_for('dashboard') }}">Clear</a>
+    <span class="auto"
+      ><input type="checkbox" id="autorefresh" />
+      <label for="autorefresh">Auto-refresh (10s)</label></span
+    >
+  </form>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Face</th>
+        <th>Room ID</th>
+        <th>Date</th>
+        <th>Time</th>
+        <th>Person</th>
+        <th class="hide-sm">Confidence</th>
+        <th>Status</th>
+        <th class="hide-sm">Reason</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in scans %}
+      <tr>
+        <td>
+          {% if s.image_file %}
+          <a
+            href="{{ url_for('snapshot', filename=s.image_file) }}"
+            target="_blank"
+          >
+            <img
+              class="face"
+              src="{{ url_for('snapshot', filename=s.image_file) }}"
+              alt="Face scan {{ s.id }}"
+              loading="lazy"
+            />
+          </a>
+          {% else %}
+          <div class="noimg">No image</div>
+          {% endif %}
+        </td>
+        <td>{{ s.room_id }}</td>
+        <td class="num">{{ s.date }}</td>
+        <td class="num">{{ s.time }}</td>
+        <td>
+          {% if s.person %}{{ s.person }}{% else %}<span class="muted"
+            >Unknown</span
+          >{% endif %}
+        </td>
+        <td class="num hide-sm">
+          {% if s.confidence is not none %}{{ '%.0f' % (s.confidence * 100)
+          }}%{% else %}–{% endif %}
+        </td>
+        <td>
+          <span class="badge {{ s.status }}"
+            >{{ 'Successful' if s.status == 'SUCCESS' else 'Failed' }}</span
+          >
+        </td>
+        <td class="hide-sm muted">{{ s.reason or '' }}</td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="8" class="empty">No scans found.</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="pager">
+    <span
+      >{{ total }} scan{{ '' if total == 1 else 's' }} · page {{ page }} of {{
+      pages }}</span
+    >
+    <span>
+      {% set args = request.args.to_dict() %} {% if page > 1 %}{% set _ =
+      args.update({'page': page - 1}) %}<a
+        class="btn secondary"
+        href="{{ url_for('dashboard', **args) }}"
+        >← Newer</a
+      >{% endif %} {% if page < pages %}{% set _ = args.update({'page': page +
+      1}) %}<a class="btn secondary" href="{{ url_for('dashboard', **args) }}"
+        >Older →</a
+      >{% endif %}
+    </span>
+  </div>
+</div>
+
+<script>
+  // Auto-refresh: remembers the checkbox, reloads the page every 10 seconds when ticked
+  const box = document.getElementById("autorefresh");
+  try {
+    box.checked = localStorage.getItem("autorefresh") === "1";
+  } catch (e) {}
+  box.addEventListener("change", () => {
+    try {
+      localStorage.setItem("autorefresh", box.checked ? "1" : "0");
+    } catch (e) {}
+  });
+  setInterval(() => {
+    if (box.checked) location.reload();
+  }, 10000);
+</script>
+{% endblock %}

@@ -13,3 +13,7 @@ frontend/dist/
 # OS / editor
 .DS_Store
 .vscode/
+
+# IoT
+iot/pi_admin/data/
+iot/pi_admin/venv/
