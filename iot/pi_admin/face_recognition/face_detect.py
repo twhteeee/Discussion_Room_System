@@ -30,7 +30,8 @@ def parse_args():
 
 
 def open_camera(source, width, height):
-    cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
+    # Use the Linux V4L2 backend for webcams (avoids OpenCV trying other camera types)
+    cap = cv2.VideoCapture(int(source), cv2.CAP_V4L2) if source.isdigit() else cv2.VideoCapture(source)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
     if not cap.isOpened():
