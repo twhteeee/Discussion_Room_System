@@ -17,3 +17,4 @@ frontend/dist/
 # IoT
 iot/pi_admin/data/
 iot/pi_admin/venv/
+iot/venv/
