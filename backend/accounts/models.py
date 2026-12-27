@@ -1,6 +1,8 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 
+from .fields import EncryptedJSONField
+
 
 class User(AbstractUser):
     class Role(models.TextChoices):
@@ -21,8 +23,8 @@ class FaceEmbedding(models.Model):
     """A face 'fingerprint' (list of numbers) produced by the face recognition model.
     We store the numbers, not the photo, which is better for privacy (PDPA)."""
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="face_embeddings")
-    vector = models.JSONField()                                  # e.g. 512 floats from ArcFace
-    model_name = models.CharField(max_length=50, default="arcface_v1")  # must match the model on the Pi
+    vector = EncryptedJSONField()                                # 128 floats from OpenCV SFace, encrypted with FACE_KEY
+    model_name = models.CharField(max_length=50, default="sface_2021dec")  # must match the model on the Pi
     consent_given = models.BooleanField(default=False)           # student agreed to biometric use
     created_at = models.DateTimeField(auto_now_add=True)
 

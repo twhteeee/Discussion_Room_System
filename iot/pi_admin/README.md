@@ -1,4 +1,7 @@
-# Pi Admin Page – Face Scan Log
+# Raspberry Pi – Door Service and Admin Page
+
+`door_service.py` recognises faces, opens the door and reports to the website. `admin_app.py` is the local
+page described below. The online admin page is on the main website.
 
 A small web page that runs on the Raspberry Pi and shows every face the camera scanned:
 **room ID, face snapshot, date, time, matched person, confidence and status (successful / failed).**
@@ -6,7 +9,14 @@ A small web page that runs on the Raspberry Pi and shows every face the camera s
 ```
 pi_admin/
 ├── admin_app.py        # the web page (Flask)
-├── scan_logger.py      # log_scan() – call this from the face recognition script
+├── door_service.py     # the main program: cameras, door, reports
+├── access_rules.py     # may this face open the door now?
+├── door_lock.py        # relay on a GPIO pin
+├── room_camera.py      # photos before and after a session
+├── outbox.py           # sends scans (MQTT) and photos (HTTPS), waits while offline
+├── download_models.py  # gets the AI models
+├── test_door.py        # python -m unittest test_door
+├── scan_logger.py      # log_scan() – used by door_service.py
 ├── config.py           # settings (reads .env)
 ├── templates/          # HTML pages
 ├── .env.example        # copy to .env and fill in
@@ -17,11 +27,12 @@ pi_admin/
 ## 1. Install (on the Pi)
 
 ```bash
-sudo apt install -y python3-opencv python3-venv
+sudo apt install -y python3-opencv python3-venv python3-gpiozero python3-lgpio
 cd ~/Discussion_Room_System/iot/pi_admin
 python3 -m venv --system-site-packages venv
 source venv/bin/activate
 pip install -r requirements.txt
+python download_models.py
 ```
 
 ## 2. Configure
@@ -56,7 +67,22 @@ Open **http://<pi-hostname>.local:5000** on your laptop (same Wi-Fi/hotspot) and
 
 To clear the demo data: stop the app, then `rm -rf data`.
 
-## 4. Log real scans from the face recognition script
+## 4. Run the door service
+
+Fill in the second half of `.env`: `ROOM_ID` and `DEVICE_KEY` come from `python manage.py register_pi ROOM-A`
+on the website. Start with `LOCK_DRIVER=mock`, which only prints "door open".
+
+```bash
+python door_service.py
+```
+
+- Stand in front of the door camera and **blink**. A printed photo cannot blink, so it is refused after 6 seconds.
+- Relay: signal wire to GPIO 17 (`LOCK_PIN`). Give the lock its **own power supply** through the relay contacts, never
+  from the Pi. If the door is open when it should be locked, change `LOCK_ACTIVE_HIGH`.
+- `face_stream.py` and `door_service.py` cannot use the camera at the same time.
+- Too many strangers accepted: raise `MATCH_THRESHOLD`. Students refused: lower it (not below 0.363).
+
+## 4b. Log scans from your own script
 
 ```python
 from scan_logger import log_scan
@@ -100,8 +126,10 @@ sudo systemctl enable --now pi-admin
 sudo systemctl status pi-admin
 ```
 
+Do the same for the door: copy the file to `door-service.service` and change `admin_app.py` to `door_service.py`.
+
 ## Notes
 
 - Add `data/` and `.env` to `.gitignore` – face snapshots are personal data (PDPA).
 - Use only on your private network; do not expose port 5000 to the internet.
-- This log stays on the Pi. Later, the same records can also be sent to the Django `AccessLog` API so they appear in the main system.
+- Snapshots are deleted after 30 days. The same scans are sent to the main website.

@@ -1,0 +1,49 @@
+from rest_framework import serializers
+
+from rooms.models import Room
+
+from .models import AccessLog, Booking
+
+
+class RoomSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Room
+        fields = ["id", "code", "name", "location", "capacity", "description", "deposit_amount"]
+
+
+class NewBookingSerializer(serializers.Serializer):
+    room = serializers.IntegerField()
+    start_time = serializers.DateTimeField()
+    end_time = serializers.DateTimeField()
+
+
+class BookingSerializer(serializers.ModelSerializer):
+    room = RoomSerializer()
+    deposit_status = serializers.SerializerMethodField()
+    inspection_result = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Booking
+        fields = ["id", "room", "start_time", "end_time", "status", "created_at", "deposit_status", "inspection_result"]
+
+    def get_deposit_status(self, booking):
+        # With several attempts, the most important status wins
+        statuses = {p.status for p in booking.payments.all()}
+        order = ["SUCCESS", "FORFEITED", "REFUND_PENDING", "REFUNDED", "PENDING", "FAILED"]
+        return next((s for s in order if s in statuses), None)
+
+    def get_inspection_result(self, booking):
+        inspection = getattr(booking, "inspection", None)
+        return inspection.result if inspection else None
+
+
+class ScanSerializer(serializers.Serializer):
+    """One face scan sent by the Pi over MQTT."""
+    event_id = serializers.UUIDField()
+    scanned_at = serializers.DateTimeField()
+    user_id = serializers.IntegerField(required=False, allow_null=True)
+    booking_id = serializers.IntegerField(required=False, allow_null=True)
+    granted = serializers.BooleanField()
+    door = serializers.ChoiceField(choices=AccessLog.Door.choices)
+    reason = serializers.CharField(max_length=100, allow_blank=True)
+    confidence = serializers.FloatField(required=False, allow_null=True)

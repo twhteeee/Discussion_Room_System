@@ -1,0 +1,151 @@
+"""Tests without a camera, lock or network.  Run:  python -m unittest test_door"""
+import json
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+import config
+
+TEMP = Path(tempfile.mkdtemp())
+config.DATA_DIR = TEMP
+config.SNAPSHOT_DIR = TEMP / "snapshots"
+config.DB_PATH = TEMP / "scans.db"
+config.STATE_FILE = TEMP / "state.json"
+
+import access_rules  # noqa: E402
+import door_service  # noqa: E402
+import outbox  # noqa: E402
+import room_camera  # noqa: E402
+from face_recognition.recognizer import BlinkCheck  # noqa: E402
+from scan_logger import get_conn  # noqa: E402
+
+ALI, MEI = np.eye(128)[0], np.eye(128)[1]
+FACE = np.array([200, 100, 150, 150] + [0] * 10 + [0.9], float)
+FRAME = np.zeros((480, 640, 3), np.uint8)
+OPEN, CLOSED = [0.9, 0.9], [0.1, 0.1]
+
+
+def state(start=-5, end=55):
+    at = lambda minutes: (door_service.now() + timedelta(minutes=minutes)).isoformat()
+    return {"bookings": [{"id": 7, "user_id": 1, "name": "Ali", "matric_no": "A1", "access_from": at(start - 10),
+                          "start": at(start), "end": at(end)}],
+            "faces": {"1": [ALI.tolist()]}}
+
+
+def rows(table):
+    conn = get_conn()
+    try:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+    finally:
+        conn.close()
+
+
+class FakeEngine:
+    eyes = OPEN
+    vector = ALI
+
+    def largest_face(self, frame):
+        return FACE
+
+    def eyes_open(self, frame, face):
+        return self.eyes
+
+    def embed(self, frame, face):
+        return self.vector
+
+
+class FakeLock:
+    opened = 0
+    broken = False
+
+    def open(self):
+        if self.broken:
+            raise OSError("no relay")
+        self.opened += 1
+
+
+class DoorTest(unittest.TestCase):
+    def setUp(self):
+        outbox.init()
+        room_camera.init()
+        conn = get_conn()
+        for table in ("outbox", "sessions", "scans"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.commit()
+        conn.close()
+        self.door = door_service.Door(FakeEngine(), door_service.State(), FakeLock())
+        self.door.state.data = state()
+
+    def blink(self):
+        for i, eyes in enumerate([OPEN, CLOSED, OPEN]):
+            self.door.engine.eyes = eyes
+            decision = self.door.process(FRAME, 100 + i * 0.2)
+        return decision
+
+    def test_blink_and_booking_open_the_door(self):
+        with patch("room_camera.capture", return_value=FRAME):
+            self.assertTrue(self.blink().granted)
+        self.assertEqual(self.door.lock.opened, 1)
+        self.assertEqual([i["kind"] for i in rows("outbox")], ["room-photo", "scan", "snapshot"])
+        scan = json.loads(rows("outbox")[1]["payload"])
+        self.assertEqual((scan["booking_id"], scan["user_id"], scan["door"]), (7, 1, "OPENED"))
+        self.assertIsNone(self.door.process(FRAME, 101))          # pause after a decision
+
+    def test_photo_without_blink_is_refused(self):
+        self.assertIsNone(self.door.process(FRAME, 100))
+        decision = self.door.process(FRAME, 107)
+        self.assertEqual((decision.granted, self.door.lock.opened), (False, 0))
+        self.assertIn("blink", decision.reason)
+
+    def test_stranger_and_wrong_time(self):
+        self.door.engine.vector = MEI
+        self.assertEqual(self.blink().reason, "Face not recognised")
+        for data in (state(30, 90), state(-90, -30)):
+            self.assertEqual(access_rules.decide(ALI, data, door_service.now(), 0.45).reason, "No active booking")
+        self.assertEqual(self.door.lock.opened, 0)
+
+    def test_broken_lock_and_room_camera(self):
+        self.door.lock.broken = True
+        with patch("room_camera.capture", side_effect=OSError):
+            self.assertTrue(self.blink().granted)
+        self.assertEqual(json.loads(rows("outbox")[0]["payload"])["door"], "FAILED")
+        self.assertEqual(rows("scans")[0]["status"], "FAILED")
+
+    def test_room_photos(self):
+        now = door_service.now()
+        first = {"id": 1, "end": now.isoformat()}
+        second = {"id": 2, "end": (now + timedelta(hours=1)).isoformat()}
+        with patch("room_camera.capture", return_value=FRAME):
+            room_camera.start_session(first, now - timedelta(hours=1))
+            room_camera.start_session(first, now)                                  # second entry: no new photo
+            room_camera.finish_sessions(now + timedelta(minutes=1))                # still walking out
+            self.assertEqual(len(rows("outbox")), 1)
+            room_camera.start_session(second, now + timedelta(minutes=1))          # next student is early
+            room_camera.finish_sessions(now + timedelta(minutes=70))
+        photos = [tuple(json.loads(i["payload"]).values()) for i in rows("outbox")]
+        self.assertEqual(photos, [(1, "before"), (1, "after"), (2, "before"), (2, "after")])
+
+    def test_after_photo_waits_for_a_working_camera(self):
+        now = door_service.now()
+        with patch("room_camera.capture", return_value=None):
+            room_camera.start_session({"id": 1, "end": now.isoformat()}, now)
+            room_camera.finish_sessions(now + timedelta(minutes=5))
+        self.assertEqual(rows("sessions")[0]["after_done"], 0)
+
+
+class BlinkTest(unittest.TestCase):
+    def test_eyes_closed_too_long_or_face_swapped(self):
+        blink = BlinkCheck()
+        self.assertFalse(any([blink.update(FACE, OPEN, 0), blink.update(FACE, CLOSED, 1), blink.update(FACE, OPEN, 3)]))
+        blink.update(FACE, CLOSED, 3.1)
+        other = FACE.copy()
+        other[0] += 100
+        self.assertFalse(blink.update(other, OPEN, 3.2))
+
+
+if __name__ == "__main__":
+    unittest.main()

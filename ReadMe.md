@@ -12,7 +12,7 @@ A smart discussion room booking system for UPM students.
 | Backend  | Python, Django 5.2, Django REST Framework            |
 | Frontend | React (Vite), Axios, React Router                    |
 | Database | MySQL                                                |
-| IoT      | Raspberry Pi, Python, PyTorch / ONNX Runtime, OpenCV |
+| IoT      | Raspberry Pi CM4, Python, OpenCV, MQTT (Mosquitto)   |
 | Payment  | Touch 'n Go eWallet (via payment gateway sandbox)    |
 
 ## Project Structure
@@ -28,7 +28,10 @@ Discussion_Room_System/
 │   ├── .env.example    # Template for environment variables
 │   └── requirements.txt
 ├── frontend/           # React (Vite) app
-└── iot/                # Raspberry Pi code (coming soon)
+├── iot/
+│   ├── pi_admin/       # Raspberry Pi: door service and local admin page
+│   └── mosquitto/      # MQTT broker settings
+└── ml/                 # Training of the rubbish detector
 ```
 
 ---
@@ -139,9 +142,20 @@ Open `backend/.env` and fill in your own values:
   python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
   ```
   Paste it inside quotes, e.g. `DJANGO_SECRET_KEY="paste-here"`.
+- `FACE_KEY` – encrypts the face data in MySQL. Generate one with:
+  ```bash
+  python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+  ```
+  Keep a backup of this key outside Git. Without it, every student must scan their face again.
 - `DB_PASSWORD` – the password you set for `dr_user` in Step 3.
 
 > ⚠️ **Never commit `.env` to GitHub.** It is already listed in `.gitignore`.
+
+Download the face recognition model once (from the project folder):
+
+```bash
+python iot/pi_admin/download_models.py
+```
 
 ### 4.4 Create the database tables and an admin account
 
@@ -158,6 +172,32 @@ python manage.py runserver
 
 Open http://127.0.0.1:8000/admin and log in with the superuser email and password. ✅
 
+New students must verify their email. While `EMAIL_HOST` is empty, the link is printed in this terminal.
+
+### 4.6 Run the background jobs
+
+Two more programs must keep running, each in its own terminal (with the venv active):
+
+```bash
+python manage.py process_bookings --loop   # expires unpaid bookings, closes sessions, sends refunds
+python manage.py mqtt_listener             # saves the door scans of the Pis (needs iot/mosquitto)
+```
+
+### 4.7 Add a room and its Raspberry Pi
+
+1. Add the room in http://127.0.0.1:8000/admin. Its **code** (e.g. `ROOM-A`) must match `ROOM_ID` on the Pi.
+2. Run `python manage.py register_pi ROOM-A` and copy the two printed lines to the `.env` file on the Pi.
+3. Follow [iot/mosquitto/README.md](iot/mosquitto/README.md) and [iot/pi_admin/README.md](iot/pi_admin/README.md).
+
+### 4.8 Run the tests
+
+```bash
+python manage.py test
+```
+
+Without MySQL rights for a test database, use SQLite: `$env:DB_ENGINE="sqlite"; python manage.py test`.
+This skips the test where two students book at the same moment, because that needs MySQL.
+
 ---
 
 ## 5. Set Up the Frontend (React)
@@ -171,6 +211,32 @@ npm run dev
 ```
 
 Open http://localhost:5173. ✅
+
+### Test with a phone
+
+Phones only allow the camera on HTTPS, and the phone must be on the same Wi-Fi:
+
+1. Add your laptop's IP to `DJANGO_ALLOWED_HOSTS` and set `FRONTEND_URL=https://<laptop-ip>:5173` in `backend/.env`.
+2. Run `npm run dev:phone` and open `https://<laptop-ip>:5173` on the phone.
+3. Accept the certificate warning (the certificate is made by your own laptop).
+
+---
+
+## How a booking works
+
+1. The student verifies their UPM email, scans their face once, books a room and pays the deposit within 10 minutes.
+2. The door opens from 10 minutes before the start, if the face matches, the student blinks, and the last session is over.
+3. The room camera takes one photo just before the first entry and one 2 minutes after the end.
+4. Clean: the deposit is refunded. New rubbish: it is kept. Unsure: an admin decides on the **Admin** page.
+5. Not coming keeps the deposit. Cancelling before the start returns it.
+
+The payment page is a **mock**. Add the real Touch 'n Go sandbox in `backend/payments/gateways.py`.
+
+### Rubbish detector
+
+Until a model is trained, an admin checks every room. To train one, follow the notes at the top of
+`ml/prepare_taco.py` and `ml/train_rubbish.py`, then set `RUBBISH_MODEL` in `backend/.env`.
+YOLO from Ultralytics has the AGPL-3.0 licence, so name it in your report.
 
 ---
 

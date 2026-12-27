@@ -1,9 +1,12 @@
+import uuid
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, Q
+from django.utils import timezone
 
-from rooms.models import Room
+from rooms.models import Camera, Room
 
 
 class Booking(models.Model):
@@ -11,7 +14,7 @@ class Booking(models.Model):
         PENDING_PAYMENT = "PENDING_PAYMENT", "Pending payment"
         CONFIRMED = "CONFIRMED", "Confirmed"          # deposit paid
         CHECKED_IN = "CHECKED_IN", "Checked in"       # face recognised, door opened
-        COMPLETED = "COMPLETED", "Completed"          # session ended, deposit refunded
+        COMPLETED = "COMPLETED", "Completed"          # session ended, see Inspection for the deposit
         CANCELLED = "CANCELLED", "Cancelled"
         NO_SHOW = "NO_SHOW", "No show"                # never came, deposit forfeited
         EXPIRED = "EXPIRED", "Expired"                # did not pay in time
@@ -67,17 +70,54 @@ class AccessLog(models.Model):
         GRANTED = "GRANTED", "Granted"
         DENIED = "DENIED", "Denied"
 
+    class Door(models.TextChoices):
+        OPENED = "OPENED", "Opened"              # open signal sent to the lock
+        FAILED = "FAILED", "Failed"              # access allowed, but the signal could not be sent
+        NOT_OPENED = "NOT_OPENED", "Not opened"  # access denied
+
+    event_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)   # made by the Pi, stops duplicates
+    camera = models.ForeignKey(Camera, on_delete=models.SET_NULL, null=True, blank=True)
+    door = models.CharField(max_length=10, choices=Door.choices, default=Door.NOT_OPENED)
+    snapshot = models.FileField(upload_to="snapshots/%Y/%m/", blank=True)
+    scanned_at = models.DateTimeField(default=timezone.now)        # time on the Pi
+
     room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name="access_logs")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)  # null = unknown face
     booking = models.ForeignKey(Booking, on_delete=models.SET_NULL, null=True, blank=True)
     result = models.CharField(max_length=10, choices=Result.choices)
     reason = models.CharField(max_length=100, blank=True)          # e.g. "No active booking", "Face not recognised"
     confidence = models.FloatField(null=True, blank=True)          # face match score
-    timestamp = models.DateTimeField(auto_now_add=True)
+    timestamp = models.DateTimeField(auto_now_add=True)            # time the server received it
 
     class Meta:
-        ordering = ["-timestamp"]
+        ordering = ["-scanned_at"]
 
     def __str__(self):
         who = self.user.email if self.user else "Unknown"
-        return f"{self.timestamp:%d %b %H:%M} | {self.room.name} | {who} | {self.result}"
+        return f"{self.scanned_at:%d %b %H:%M} | {self.room.name} | {who} | {self.result}"
+
+
+class Inspection(models.Model):
+    """The rubbish check after a session. It decides what happens to the deposit."""
+    class Result(models.TextChoices):
+        PENDING = "PENDING", "Waiting for photos"
+        CLEAN = "CLEAN", "Clean"          # refund the deposit
+        DIRTY = "DIRTY", "Rubbish found"  # keep the deposit
+        UNSURE = "UNSURE", "Needs review" # an admin decides
+
+    booking = models.OneToOneField(Booking, on_delete=models.CASCADE, related_name="inspection")
+    before_photo = models.FileField(upload_to="inspections/%Y/%m/", blank=True)
+    after_photo = models.FileField(upload_to="inspections/%Y/%m/", blank=True)
+    result = models.CharField(max_length=10, choices=Result.choices, default=Result.PENDING)
+    score = models.FloatField(null=True, blank=True)               # confidence of the strongest rubbish detection
+    detections = models.JSONField(null=True, blank=True)           # {"before": [...], "after": [...]}
+    note = models.CharField(max_length=200, blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)  # null = AI
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Booking {self.booking_id} | {self.result}"

@@ -39,7 +39,7 @@ def login():
                 and check_password_hash(config.ADMIN_PASSWORD_HASH, password)):
             session["logged_in"] = True
             next_url = request.args.get("next", "")
-            return redirect(next_url if next_url.startswith("/") else url_for("dashboard"))
+            return redirect(next_url if next_url.startswith("/") and next_url[1:2] not in ("/", "\\") else url_for("dashboard"))
         flash("Wrong username or password.")
     if not config.ADMIN_PASSWORD_HASH:
         flash("No admin password set yet. Add ADMIN_PASSWORD_HASH to the .env file (see README).")

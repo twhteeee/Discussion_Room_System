@@ -1,3 +1,307 @@
-from django.test import TestCase
+import json
+import tempfile
+import threading
+import uuid
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
-# Create your tests here.
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from accounts.models import FaceEmbedding
+from payments import services as payments
+from payments.models import Payment
+from rooms.models import Camera, Device, Room
+
+from . import rubbish, services
+from .management.commands.mqtt_listener import handle_message
+from .models import AccessLog, Booking, Inspection
+
+JPEG = b"\xff\xd8\xff photo"
+
+
+class Helpers:
+    def make_user(self, name, face=True, **extra):
+        user = get_user_model().objects.create_user(name, f"{name}@student.upm.edu.my", "x", first_name=name,
+                                                    matric_no=f"A{name}", **extra)
+        if face:
+            FaceEmbedding.objects.create(user=user, vector=[1.0] + [0.0] * 127, consent_given=True)
+        return user
+
+    def prepare(self):
+        cache.clear()
+        self.room = Room.objects.create(code="ROOM-A", name="Room A", location="Library", capacity=6)
+        self.device = Device.objects.create(room=self.room, name="Pi")
+        self.key = self.device.issue_key()
+        Camera.objects.create(room=self.room, kind="DOOR", name="Door camera")
+        self.user = self.make_user("ali")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        # Tomorrow 2pm to 3pm
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        self.start = datetime(tomorrow.year, tomorrow.month, tomorrow.day, 14, tzinfo=timezone.get_default_timezone())
+        self.end = self.start + timedelta(hours=1)
+
+
+class BookingCase(Helpers, TestCase):
+    def setUp(self):
+        self.prepare()
+
+    def book(self, user=None, hours=0):
+        return services.create_booking(user or self.user, self.room.pk, self.start + timedelta(hours=hours),
+                                       self.end + timedelta(hours=hours))
+
+    def paid(self, user=None, hours=0):
+        booking = self.book(user, hours)
+        url = payments.start_payment(booking.pk)
+        payments.record_result(url.removeprefix("/pay/"), paid=True)
+        booking.refresh_from_db()
+        return booking
+
+    def age(self, booking, minutes):
+        Booking.objects.filter(pk=booking.pk).update(created_at=timezone.now() - timedelta(minutes=minutes))
+
+    def check(self, booking, status, deposit):
+        booking.refresh_from_db()
+        self.assertEqual((booking.status, booking.payments.get().status), (status, deposit))
+
+    def scan(self, booking, at=None, **changes):
+        data = {"event_id": str(uuid.uuid4()), "scanned_at": (at or self.start).isoformat(),
+                "user_id": booking.user_id, "booking_id": booking.pk, "granted": True,
+                "door": "OPENED", "reason": "Booking confirmed", "confidence": 0.8} | changes
+        handle_message(f"rooms/{self.room.code}/scan", json.dumps(data).encode())
+        return data
+
+    def online_until(self, when):
+        Device.objects.update(last_seen=when)
+
+
+class BookingRuleTests(BookingCase):
+    def post(self, start, end):
+        return self.client.post("/api/bookings/", {"room": self.room.pk, "start_time": start.isoformat(),
+                                                   "end_time": end.isoformat()})
+
+    def test_face_is_needed_first(self):
+        self.client.force_authenticate(self.make_user("new", face=False))
+        response = self.post(self.start, self.end)
+        self.assertEqual((response.status_code, response.json()["detail"]),
+                         (400, "Register your face before booking."))
+
+    def test_book_with_a_real_login(self):
+        self.client = APIClient()
+        self.client.post("/api/auth/login/", {"email": self.user.email, "password": "x"})
+        self.assertEqual(self.post(self.start, self.end).status_code, 201)
+
+    def test_overlap(self):
+        self.assertEqual(self.post(self.start, self.end + timedelta(hours=1)).status_code, 201)
+        self.client.force_authenticate(self.make_user("mei"))
+        self.assertEqual(self.post(self.start + timedelta(hours=1), self.end + timedelta(hours=1)).status_code, 400)
+        self.assertEqual(self.post(self.start + timedelta(hours=2), self.end + timedelta(hours=2)).status_code, 201)
+
+    def test_bad_times(self):
+        hour = timedelta(hours=1)
+        for start, end in [(self.start - timedelta(days=2), self.end - timedelta(days=2)),   # past
+                           (self.end, self.start), (self.start, self.start + 4 * hour),
+                           (self.start + timedelta(minutes=30), self.end + timedelta(minutes=30)),
+                           (self.start - 7 * hour, self.end - 7 * hour),                      # 7am
+                           (self.start + 7 * hour, self.end + 8 * hour),                      # until 11pm
+                           (self.start + timedelta(days=20), self.end + timedelta(days=20))]:
+            self.assertEqual(self.post(start, end).status_code, 400, (start, end))
+
+    def test_unpaid_booking_expires_and_frees_the_slot(self):
+        booking = self.book()
+        url = f"/api/rooms/{self.room.pk}/slots/?date={self.start.date()}"
+        self.assertFalse(self.client.get(url).json()[6]["available"])
+        self.age(booking, 11)
+        self.assertTrue(self.client.get(url).json()[6]["available"])
+
+    def test_cancel_refunds(self):
+        booking = self.paid()
+        self.assertEqual(self.client.post(f"/api/bookings/{booking.pk}/cancel/").json()["status"], "CANCELLED")
+        self.check(booking, "CANCELLED", "REFUND_PENDING")
+
+    def test_cannot_cancel_after_start_or_for_others(self):
+        booking = self.paid()
+        with self.assertRaises(services.BookingError):
+            services.cancel_booking(booking.pk, now=self.start)
+        self.client.force_authenticate(self.make_user("mei"))
+        self.assertEqual(self.client.post(f"/api/bookings/{booking.pk}/cancel/").status_code, 404)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class RaceTest(Helpers, TransactionTestCase):
+    def test_two_students_at_the_same_moment(self):
+        self.prepare()
+        results = []
+        barrier = threading.Barrier(2)
+
+        def book(user):
+            barrier.wait()
+            try:
+                services.create_booking(user, self.room.pk, self.start, self.end)
+                results.append("ok")
+            except services.BookingError:
+                results.append("taken")
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=book, args=(u,)) for u in (self.user, self.make_user("mei"))]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sorted(results), ["ok", "taken"])
+
+
+class DoorTests(BookingCase):
+    def sync(self, key=None):
+        return APIClient().get("/api/device/sync/", headers={"Authorization": f"Device ROOM-A:{key or self.key}"})
+
+    def test_sync_needs_the_key(self):
+        self.assertEqual(self.sync("wrong").status_code, 403)
+        self.assertEqual(APIClient().get("/api/device/sync/").status_code, 403)
+
+    def test_sync_only_sends_paid_bookings(self):
+        self.book()
+        paid = self.paid(self.make_user("mei"), hours=1)
+        with patch("django.utils.timezone.now", return_value=self.start):
+            data = self.sync().json()
+        self.assertEqual([b["id"] for b in data["bookings"]], [paid.pk])
+        self.assertEqual(list(data["faces"]), [str(paid.user_id)])
+
+    def test_early_entry_waits_for_the_previous_booking(self):
+        first = self.paid()
+        second = self.paid(self.make_user("mei"), hours=1)
+        self.assertEqual(services.access_from(first), self.start - timedelta(minutes=10))
+        self.assertEqual(services.access_from(second), self.end)
+
+    def test_scan_checks_in_once(self):
+        booking = self.paid()
+        data = self.scan(booking)
+        self.scan(booking, event_id=data["event_id"])
+        log = AccessLog.objects.get()
+        self.assertEqual((log.result, log.door, log.user, log.camera.name), ("GRANTED", "OPENED", self.user, "Door camera"))
+        self.check(booking, "CHECKED_IN", "SUCCESS")
+
+    def test_unknown_face_and_bad_messages(self):
+        booking = self.paid()
+        self.scan(booking, user_id=None, booking_id=None, granted=False, door="NOT_OPENED", reason="Face not recognised")
+        self.assertEqual(AccessLog.objects.get().result, "DENIED")
+        for topic, payload in [("rooms/ROOM-A/scan", b"not json"), ("rooms/ROOM-A/scan", b"[]"),
+                               ("rooms/NOPE/scan", b"{}"), ("rooms/ROOM-A/scan", b"\xff")]:
+            handle_message(topic, payload)
+        self.assertEqual(AccessLog.objects.count(), 1)
+
+    def test_a_pi_cannot_check_in_another_room(self):
+        booking = self.paid()
+        Room.objects.create(code="ROOM-B", name="Room B", location="x", capacity=1)
+        data = json.dumps({"event_id": str(uuid.uuid4()), "scanned_at": self.start.isoformat(), "user_id": self.user.pk,
+                           "booking_id": booking.pk, "granted": True, "door": "OPENED", "reason": ""})
+        handle_message("rooms/ROOM-B/scan", data.encode())
+        self.check(booking, "CONFIRMED", "SUCCESS")
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class DepositTests(BookingCase):
+    def photo(self, booking, moment, now=None):
+        with patch("django.utils.timezone.now", return_value=now or self.end + timedelta(minutes=2)):
+            return APIClient().post("/api/device/room-photo/",
+                                    {"booking_id": booking.pk, "moment": moment,
+                                     "photo": SimpleUploadedFile("a.jpg", JPEG)},
+                                    headers={"Authorization": f"Device ROOM-A:{self.key}"})
+
+    def session(self, result):
+        """Book, pay, enter, leave, and let the "AI" give this result."""
+        booking = self.paid()
+        self.scan(booking)
+        services.finish_bookings(self.end)
+        with patch("bookings.rubbish.check", return_value=rubbish._verdict(result, 0.9, "")):
+            self.assertEqual(self.photo(booking, "after").status_code, 200)
+        return booking
+
+    def test_clean_room_refunds(self):
+        booking = self.session("CLEAN")
+        self.check(booking, "COMPLETED", "REFUND_PENDING")
+        payments.process_refunds()
+        self.check(booking, "COMPLETED", "REFUNDED")
+
+    def test_dirty_room_forfeits_and_admin_can_overrule(self):
+        booking = self.session("DIRTY")
+        self.check(booking, "COMPLETED", "FORFEITED")
+        url = f"/api/admin/inspections/{booking.inspection.pk}/review/"
+        self.assertEqual(self.client.post(url, {"clean": True}, format="json").status_code, 403)
+        self.client.force_authenticate(self.make_user("boss", role="ADMIN"))
+        self.assertEqual(self.client.post(url, {"clean": True}, format="json").status_code, 200)
+        self.check(booking, "COMPLETED", "REFUND_PENDING")
+        self.assertEqual(self.client.post(url, {"clean": False}, format="json").status_code, 400)
+
+    def test_unsure_waits_for_admin(self):
+        self.check(self.session("UNSURE"), "COMPLETED", "SUCCESS")
+
+    def test_after_photo_is_refused_during_the_session(self):
+        booking = self.paid()
+        self.assertEqual(self.photo(booking, "before", self.start).status_code, 200)
+        self.assertEqual(self.photo(booking, "after", self.start).status_code, 400)
+
+    def test_no_show_forfeits(self):
+        booking = self.paid()
+        self.online_until(self.end)
+        services.finish_bookings(self.end)
+        self.check(booking, "NO_SHOW", "FORFEITED")
+
+    def test_late_scan_undoes_the_no_show(self):
+        booking = self.paid()
+        self.online_until(self.end)
+        services.finish_bookings(self.end)
+        with patch("bookings.rubbish.check", return_value=rubbish._verdict("CLEAN", 0, "")):
+            self.photo(booking, "after")
+        self.check(booking, "NO_SHOW", "FORFEITED")
+        self.scan(booking)
+        self.check(booking, "COMPLETED", "REFUND_PENDING")
+
+    def test_pi_offline_asks_an_admin(self):
+        booking = self.paid()
+        services.finish_bookings(self.end + timedelta(minutes=5))
+        self.check(booking, "CONFIRMED", "SUCCESS")
+        services.finish_bookings(self.end + timedelta(hours=2))
+        self.check(booking, "NO_SHOW", "SUCCESS")
+        self.assertEqual(Inspection.objects.get().result, "UNSURE")
+
+    def test_missing_photo_asks_an_admin(self):
+        booking = self.paid()
+        self.scan(booking)
+        services.finish_bookings(self.end + timedelta(hours=2))
+        self.check(booking, "COMPLETED", "SUCCESS")
+        self.assertEqual(Inspection.objects.get().result, "UNSURE")
+
+    def test_snapshot_and_private_photo(self):
+        event = self.scan(self.paid())["event_id"]
+        device = {"Authorization": f"Device ROOM-A:{self.key}"}
+        send = lambda e, data: APIClient().post("/api/device/snapshot/", {
+            "event_id": e, "photo": SimpleUploadedFile("a.jpg", data)}, headers=device).status_code
+        self.assertEqual([send(event, JPEG), send(str(uuid.uuid4()), JPEG), send(event, b"<html>")], [204, 404, 400])
+        url = f"/api/admin/access-logs/{AccessLog.objects.get().pk}/photo/"
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_authenticate(self.make_user("boss", role="ADMIN"))
+        self.assertEqual(b"".join(self.client.get(url).streaming_content), JPEG)
+        row = self.client.get("/api/admin/access-logs/?door=OPENED").json()["results"][0]
+        self.assertEqual(row["person"], {"name": "ali", "matric_no": "Aali"})
+        services.delete_old_photos(timezone.now() + timedelta(days=31))
+        self.assertEqual(AccessLog.objects.get().snapshot, "")
+
+
+class RubbishDecisionTests(TestCase):
+    def test_decide(self):
+        item = lambda score: {"box": [0, 0, 1, 1], "score": score}
+        for before, after, expected in [
+            ([], [], "CLEAN"), (None, [], "CLEAN"), ([], [item(.3)], "UNSURE"), ([], [item(.8)], "DIRTY"),
+            (None, [item(.8)], "UNSURE"), ([item(.8)], [item(.8)], "UNSURE"), ([item(.8)], [item(.8)] * 2, "DIRTY"),
+        ]:
+            self.assertEqual(rubbish.decide(before, after)["result"], expected)
+
+    def test_without_a_model_an_admin_decides(self):
+        with override_settings(RUBBISH_MODEL=""):
+            self.assertEqual(rubbish.check(None, None)["result"], "UNSURE")

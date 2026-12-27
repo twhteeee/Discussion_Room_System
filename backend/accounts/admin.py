@@ -12,9 +12,14 @@ class CustomUserAdmin(UserAdmin):
 
 @admin.register(FaceEmbedding)
 class FaceEmbeddingAdmin(admin.ModelAdmin):
-    list_display = ("user", "model_name", "dimension", "consent_given", "created_at")
-    readonly_fields = ("vector", "created_at")
+    """The face numbers are never shown. Admins can only see who registered, or delete a face."""
+    list_display = fields = ("user", "model_name", "consent_given", "created_at")
 
-    @admin.display(description="Vector size")
-    def dimension(self, obj):
-        return len(obj.vector) if obj.vector else 0
+    def get_queryset(self, request):
+        return super().get_queryset(request).defer("vector")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

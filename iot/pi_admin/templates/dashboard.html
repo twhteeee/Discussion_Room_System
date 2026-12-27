@@ -35,25 +35,13 @@
         <option value="">All</option>
         <option
           value="SUCCESS"
-          {%
-          if
-          filters.status=""
-          ="SUCCESS"
-          %}selected{%
-          endif
-          %}
+          {{ "selected" if filters.status == "SUCCESS" }}
         >
           Successful
         </option>
         <option
           value="FAILED"
-          {%
-          if
-          filters.status=""
-          ="FAILED"
-          %}selected{%
-          endif
-          %}
+          {{ "selected" if filters.status == "FAILED" }}
         >
           Failed
         </option>
@@ -66,13 +54,7 @@
         {% for r in rooms %}
         <option
           value="{{ r }}"
-          {%
-          if
-          filters.room=""
-          ="r"
-          %}selected{%
-          endif
-          %}
+          {{ "selected" if filters.room == r }}
         >
           {{ r }}
         </option>

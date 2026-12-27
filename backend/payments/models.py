@@ -8,6 +8,7 @@ class Payment(models.Model):
         PENDING = "PENDING", "Pending"            # waiting for student to pay
         SUCCESS = "SUCCESS", "Success"            # deposit received
         FAILED = "FAILED", "Failed"
+        REFUND_PENDING = "REFUND_PENDING", "Refund pending"   # refund decided, waiting for the gateway
         REFUNDED = "REFUNDED", "Refunded"         # deposit returned after session
         FORFEITED = "FORFEITED", "Forfeited"      # kept due to no-show / rule violation
 
@@ -16,7 +17,7 @@ class Payment(models.Model):
     amount = models.DecimalField(max_digits=8, decimal_places=2)
     currency = models.CharField(max_length=3, default="MYR")
     method = models.CharField(max_length=20, default="TNG")
-    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     gateway_ref = models.CharField(max_length=100, unique=True, null=True, blank=True)  # transaction ID from the gateway
     raw_response = models.JSONField(null=True, blank=True)    # full gateway callback, useful for debugging
     created_at = models.DateTimeField(auto_now_add=True)

@@ -1,3 +1,5 @@
 flask>=3.0
 python-dotenv>=1.0
+paho-mqtt>=2.0
+requests>=2.31
 # OpenCV and NumPy come from apt (python3-opencv), used through --system-site-packages
