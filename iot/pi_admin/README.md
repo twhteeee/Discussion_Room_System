@@ -77,6 +77,7 @@ python door_service.py
 ```
 
 - Stand in front of the door camera and **blink**. A printed photo cannot blink, so it is refused after 6 seconds.
+  Blink not detected? Run `python door_service.py --debug` and watch the eye values: about 1 when open, 0 when closed.
 - Relay: signal wire to GPIO 17 (`LOCK_PIN`). Give the lock its **own power supply** through the relay contacts, never
   from the Pi. If the door is open when it should be locked, change `LOCK_ACTIVE_HIGH`.
 - `face_stream.py` and `door_service.py` cannot use the camera at the same time.

@@ -32,22 +32,27 @@ class FaceEngine:
 
     def eyes_open(self, frame, face):
         """How open the two eyes are, each 0 (closed) to 1 (open). None if an eye is outside the picture."""
-        size = int(np.hypot(face[4] - face[6], face[5] - face[7]) * 0.35)
+        distance = np.hypot(face[4] - face[6], face[5] - face[7])
         result = []
         for i in (4, 6):
             x, y = int(face[i]), int(face[i + 1])
-            if size < 6 or x - size < 0 or y - size < 0 or x + size > frame.shape[1] or y + size > frame.shape[0]:
-                return None
-            crop = frame[y - size:y + size, x - size:x + size]
-            self.eyes.setInput(cv2.dnn.blobFromImage(crop, 1 / 255, (32, 32), (127, 127, 127)))
-            result.append(float(self.eyes.forward().ravel()[1]))
+            scores = []
+            # A tight and a wider cut-out: with only the wide one, eyebrows can make a closed eye look open
+            for part in (0.25, 0.35):
+                size = int(distance * part)
+                if size < 6 or x - size < 0 or y - size < 0 or x + size > frame.shape[1] or y + size > frame.shape[0]:
+                    return None
+                crop = frame[y - size:y + size, x - size:x + size]
+                self.eyes.setInput(cv2.dnn.blobFromImage(crop, 1 / 255, (32, 32), (127, 127, 127)))
+                scores.append(float(self.eyes.forward().ravel()[1]))
+            result.append(sum(scores) / len(scores))
         return result
 
 
 class BlinkCheck:
     """True once the same face was seen with eyes open, then closed, then open again.
     This stops printed photos. It does not stop a video of the student."""
-    MAX_CLOSED = 1.0      # seconds; longer is not a blink
+    MAX_CLOSED = 2.0      # seconds; people blink slowly when they are asked to
 
     def __init__(self):
         self.reset()

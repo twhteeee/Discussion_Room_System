@@ -2,9 +2,11 @@
 
 Run:   python door_service.py
 Stop:  Ctrl+C
+Blink problems:  python door_service.py --debug   prints how open the eyes are (1 = open, 0 = closed)
 
 Threads:  main = door camera | sync = download bookings | sender = MQTT and photo uploads | room = room photos
 """
+import argparse
 import json
 import os
 import threading
@@ -24,8 +26,9 @@ from face_recognition.recognizer import BlinkCheck, FaceEngine
 from scan_logger import get_conn, log_scan
 
 SYNC_SECONDS = 30
-BLINK_TIMEOUT = 6          # seconds to blink before the scan is refused
+BLINK_TIMEOUT = 6          # seconds without a blink before it is logged as refused (blinking later still works)
 PAUSE = 5                  # seconds between two decisions
+GONE = 2                   # seconds without a face before the next face counts as a new visitor
 
 
 def now():
@@ -82,10 +85,13 @@ def delete_old_snapshots():
 
 # ---------- door ----------
 class Door:
-    def __init__(self, engine, state, lock):
+    def __init__(self, engine, state, lock, debug=False):
+        self.debug = debug
         self.engine, self.state, self.lock = engine, state, lock
         self.blink = BlinkCheck()
-        self.first_seen = None
+        self.first_seen = None         # when this visitor arrived
+        self.last_seen = 0.0
+        self.refused = False           # "no blink" is logged once per visitor
         self.pause_until = 0.0
 
     def process(self, frame, clock):
@@ -95,12 +101,19 @@ class Door:
         face = self.engine.largest_face(frame)
         if face is None or min(face[2:4]) < 80:        # nobody, or too far away
             self.blink.reset()
-            self.first_seen = None
+            if clock - self.last_seen > GONE:
+                self.first_seen = None
             return None
+        self.last_seen = clock
         if self.first_seen is None:
-            self.first_seen = clock
-        blinked = self.blink.update(face, self.engine.eyes_open(frame, face), clock)
-        if not blinked and clock - self.first_seen < BLINK_TIMEOUT:
+            self.first_seen, self.refused = clock, False
+            print("Face seen, please look at the camera and blink")
+        eyes = self.engine.eyes_open(frame, face)
+        blinked = self.blink.update(face, eyes, clock)
+        if self.debug:
+            print(f"{clock:9.2f}  eyes {'outside the picture' if eyes is None else ' '.join(f'{e:.2f}' for e in eyes)}"
+                  f"  face {int(face[2])}px{'  BLINK' if blinked else ''}")
+        if not blinked and (self.refused or clock - self.first_seen < BLINK_TIMEOUT):
             return None
 
         # The face is recognised in the same frame that completes the blink, so it cannot be swapped in between
@@ -108,9 +121,12 @@ class Door:
         if decision.granted and not blinked:
             decision.granted, decision.reason = False, "No blink seen, please blink"
         self.finish(frame, face, decision)
-        self.blink.reset()
-        self.first_seen = None
-        self.pause_until = clock + PAUSE
+        if blinked:
+            self.blink.reset()
+            self.first_seen = None
+            self.pause_until = clock + PAUSE
+        else:
+            self.refused = True        # keep watching, the next blink still opens the door
         return decision
 
     def finish(self, frame, face, decision):
@@ -162,11 +178,14 @@ def open_camera():
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--debug", action="store_true", help="print the eye values of every frame")
+    args = parser.parse_args()
     if not config.DEVICE_KEY:
         raise SystemExit("DEVICE_KEY is empty. Run on the website: python manage.py register_pi " + config.ROOM_ID)
     outbox.init()
     room_camera.init()
-    door = Door(FaceEngine(), State(), get_lock())
+    door = Door(FaceEngine(), State(), get_lock(), args.debug)
 
     repeat("sync", door.state.sync, SYNC_SECONDS)
     repeat("sender", outbox.Sender().run_once, 2)

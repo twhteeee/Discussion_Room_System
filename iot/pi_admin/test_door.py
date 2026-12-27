@@ -100,6 +100,15 @@ class DoorTest(unittest.TestCase):
         decision = self.door.process(FRAME, 107)
         self.assertEqual((decision.granted, self.door.lock.opened), (False, 0))
         self.assertIn("blink", decision.reason)
+        self.assertIsNone(self.door.process(FRAME, 120))          # logged only once
+        self.assertEqual(len(rows("scans")), 1)
+
+    def test_blinking_after_the_refusal_still_opens(self):
+        self.door.process(FRAME, 90)
+        self.assertFalse(self.door.process(FRAME, 97).granted)
+        with patch("room_camera.capture", return_value=None):
+            self.assertTrue(self.blink().granted)
+        self.assertEqual(self.door.lock.opened, 1)
 
     def test_stranger_and_wrong_time(self):
         self.door.engine.vector = MEI
@@ -140,11 +149,11 @@ class DoorTest(unittest.TestCase):
 class BlinkTest(unittest.TestCase):
     def test_eyes_closed_too_long_or_face_swapped(self):
         blink = BlinkCheck()
-        self.assertFalse(any([blink.update(FACE, OPEN, 0), blink.update(FACE, CLOSED, 1), blink.update(FACE, OPEN, 3)]))
-        blink.update(FACE, CLOSED, 3.1)
+        self.assertFalse(any([blink.update(FACE, OPEN, 0), blink.update(FACE, CLOSED, 1), blink.update(FACE, OPEN, 3.5)]))
+        blink.update(FACE, CLOSED, 3.6)
         other = FACE.copy()
         other[0] += 100
-        self.assertFalse(blink.update(other, OPEN, 3.2))
+        self.assertFalse(blink.update(other, OPEN, 3.7))
 
 
 if __name__ == "__main__":
