@@ -1,8 +1,13 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { api, errorText } from '../api'
 import { day, money, range } from '../format'
+import Icon from '../ui/Icon'
+import { useUi } from '../ui/context'
+import { Countdown, Empty, ErrorNote, Segments, Skeleton, Tag } from '../ui/parts'
+import { useNow } from '../ui/useNow'
 import { useLoad } from '../useLoad'
+import { usePay } from '../usePay'
 
 const STATUS = {
   PENDING_PAYMENT: ['Waiting for payment', 'wait'],
@@ -13,68 +18,121 @@ const STATUS = {
   NO_SHOW: ['Did not come', 'bad'],
   EXPIRED: ['Not paid in time', ''],
 }
+const ACTIVE = ['PENDING_PAYMENT', 'CONFIRMED', 'CHECKED_IN']
 
-function depositText({ status, deposit_status: deposit, inspection_result: result }) {
-  if (deposit === 'REFUNDED') return 'returned'
-  if (deposit === 'REFUND_PENDING') return 'being returned'
-  if (deposit === 'FORFEITED') return result === 'DIRTY' ? 'kept, rubbish was found' : 'kept'
-  if (deposit !== 'SUCCESS') return 'not paid'
-  if (result === 'UNSURE') return 'paid, an admin is checking the room'
-  return status === 'COMPLETED' ? 'paid, the room is being checked' : 'paid'
+/** Paid -> checked in -> room check -> deposit. Each step is done, current, failed or still to come. */
+function timeline({ status, deposit_status: deposit, inspection_result: result }) {
+  const came = ['CHECKED_IN', 'COMPLETED'].includes(status)
+  const checked = ['CLEAN', 'DIRTY'].includes(result)
+  const steps = [['Paid', 'done'], ['Checked in', came ? 'done' : 'next'],
+    ['Room check', checked ? 'done' : 'next'], ['Deposit returned', 'next']]
+  if (status === 'NO_SHOW') steps[1] = ['Did not come', 'failed']
+  if (result === 'DIRTY') steps[2] = ['Rubbish found', 'failed']
+  if (status === 'COMPLETED' && !checked) steps[2] = [result === 'UNSURE' ? 'An admin is checking' : 'Checking the room', 'current']
+  if (deposit === 'REFUND_PENDING') steps[3] = ['Returning deposit', 'current']
+  if (deposit === 'REFUNDED') steps[3] = ['Deposit returned', 'done']
+  if (deposit === 'REFUND_FAILED') steps[3] = ['Return delayed', 'failed']
+  if (deposit === 'FORFEITED') steps[3] = ['Deposit kept', 'failed']
+  return steps
+}
+
+function depositLine({ room, deposit_status: deposit }) {
+  const amount = money(room.deposit_amount)
+  if (deposit === 'REFUNDED') return `${amount} deposit returned`
+  if (deposit === 'REFUND_PENDING') return `${amount} deposit is being returned`
+  if (deposit === 'REFUND_FAILED') return `The ${amount} deposit could not be returned yet. An admin will contact you.`
+  return null
+}
+
+const MARK = { done: 'check', failed: 'close' }
+
+function Card({ booking, now, onPay, onCancel, busy }) {
+  const [text, tone] = STATUS[booking.status]
+  const waiting = booking.status === 'PENDING_PAYMENT'
+  const canCancel = (waiting || booking.status === 'CONFIRMED') && new Date(booking.start_time) > now
+  const showSteps = ['CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'NO_SHOW'].includes(booking.status)
+  return (
+    <li className="card booking">
+      <div className="booking-head">
+        <div>
+          <h2>{booking.room.name}</h2>
+          <p>{day(booking.start_time)}, {range(booking.start_time, booking.end_time)} · {booking.room.location}</p>
+        </div>
+        <Tag text={text} tone={tone} />
+      </div>
+      {showSteps && (
+        <ol className="timeline">
+          {timeline(booking).map(([label, state]) => (
+            <li key={label} className={state}>
+              <span className="dot">{MARK[state] && <Icon name={MARK[state]} size={14} />}</span>{label}
+            </li>
+          ))}
+        </ol>
+      )}
+      {(!showSteps || booking.deposit_status === 'REFUND_FAILED') && depositLine(booking) && <p>{depositLine(booking)}</p>}
+      {(waiting || canCancel) && (
+        <div className="actions">
+          {waiting && <button disabled={busy} onClick={() => onPay(booking)}>Pay {money(booking.room.deposit_amount)} with GrabPay</button>}
+          {waiting && <p>Pay within <Countdown to={booking.pay_before} /></p>}
+          {canCancel && <button className="quiet danger-text" disabled={busy} onClick={() => onCancel(booking)}><Icon name="close" size={17} />Cancel booking</button>}
+        </div>
+      )}
+    </li>
+  )
 }
 
 export default function Bookings() {
-  const navigate = useNavigate()
-  const { data: bookings, error, reload } = useLoad('/bookings/', 15000)
-  const [problem, setProblem] = useState('')
-  const [openedAt] = useState(Date.now)
+  const now = useNow(15000)
+  const pay = usePay()
+  const { toast, confirm } = useUi()
+  const { data: bookings, error, reload } = useLoad('/bookings/', 10000)
+  const [tab, setTab] = useState('upcoming')
+  const [busy, setBusy] = useState(false)
 
-  const pay = async (booking) => {
+  const run = async (action) => {
+    setBusy(true)
     try {
-      const { url } = (await api.post(`/bookings/${booking.id}/pay/`)).data
-      if (url.startsWith('/')) navigate(url)
-      else window.location.assign(url)
+      await action()
     } catch (reason) {
-      setProblem(errorText(reason))
-      reload()
+      toast(errorText(reason), 'bad')
     }
-  }
-  const cancel = async (booking) => {
-    if (!window.confirm(`Cancel ${booking.room.name} on ${day(booking.start_time)}?`)) return
-    setProblem('')
-    try {
-      await api.post(`/bookings/${booking.id}/cancel/`)
-    } catch (reason) {
-      setProblem(errorText(reason))
-    }
+    setBusy(false)
     reload()
   }
+  const cancel = async (booking) => {
+    const paid = booking.status === 'CONFIRMED'
+    const yes = await confirm({
+      title: 'Cancel this booking?',
+      text: `${booking.room.name}, ${day(booking.start_time)}, ${range(booking.start_time, booking.end_time)}. ${paid ? 'Your full deposit will be returned.' : 'You have not paid yet.'}`,
+      action: 'Cancel booking', cancel: 'Keep it', danger: true,
+    })
+    if (yes) {
+      run(async () => {
+        await api.post(`/bookings/${booking.id}/cancel/`)
+        toast(paid ? 'Booking cancelled. Your deposit is being returned.' : 'Booking cancelled.')
+      })
+    }
+  }
 
+  const isActive = (booking) => ACTIVE.includes(booking.status)
+  const upcoming = bookings?.filter(isActive).sort((a, b) => new Date(a.start_time) - new Date(b.start_time)) ?? []
+  const past = bookings?.filter((booking) => !isActive(booking)) ?? []
+  const shown = tab === 'upcoming' ? upcoming : past
   return (
     <>
+      <title>My bookings – Discussion Rooms</title>
       <h1>My bookings</h1>
-      {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
-      {bookings?.length === 0 && <p>You have no bookings yet. <Link to="/">Book a room</Link></p>}
-      <ul className="bookings">
-        {bookings?.map((booking) => {
-          const [text, tone] = STATUS[booking.status]
-          const waiting = booking.status === 'PENDING_PAYMENT'
-          const canCancel = (waiting || booking.status === 'CONFIRMED') && new Date(booking.start_time) > openedAt
-          return (
-            <li key={booking.id}>
-              <div>
-                <strong>{day(booking.start_time)}, {range(booking.start_time, booking.end_time)}</strong>
-                <p>{booking.room.name}, {booking.room.location}</p>
-                <p>{money(booking.room.deposit_amount)} deposit {depositText(booking)}</p>
-              </div>
-              <div className="actions">
-                <span className={`tag ${tone}`}>{text}</span>
-                {waiting && <button onClick={() => pay(booking)}>Pay now</button>}
-                {canCancel && <button className="link danger" onClick={() => cancel(booking)}>Cancel booking</button>}
-              </div>
-            </li>
-          )
-        })}
+      <Segments label="Show" value={tab} onChange={setTab}
+        options={[['upcoming', `Upcoming (${upcoming.length})`], ['past', `Past (${past.length})`]]} />
+      <ErrorNote>{error}</ErrorNote>
+      {!bookings && !error && <Skeleton />}
+      {bookings && shown.length === 0 && (tab === 'upcoming'
+        ? <Empty icon="book" title="Nothing booked"><p>Your next room is a few taps away.</p><Link className="button" to="/book">Book a room</Link></Empty>
+        : <Empty icon="list" title="No past bookings"><p>Finished and cancelled bookings appear here.</p></Empty>)}
+      <ul className="cards">
+        {shown.map((booking) => (
+          <Card key={booking.id} booking={booking} now={now} busy={busy} onPay={(b) => run(() => pay(b.id))} onCancel={cancel} />
+        ))}
       </ul>
     </>
   )

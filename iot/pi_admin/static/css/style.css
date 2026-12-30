@@ -1,15 +1,15 @@
 /* Shared styles for every page (loaded by base.html) */
 :root {
-  --bg: #f4f6f8;
+  --bg: #f6f4f3;
   --card: #ffffff;
-  --text: #1d2733;
-  --muted: #6b7785;
-  --line: #e3e8ee;
-  --accent: #1f5fa8;
-  --ok: #1e8a4c;
-  --ok-bg: #e5f5ec;
-  --bad: #c0392b;
-  --bad-bg: #fbe9e7;
+  --text: #2a2223;
+  --muted: #6a6062;
+  --line: #ddd7d5;
+  --accent: #9d0320;            /* UPM red */
+  --ok: #1c6b3f;
+  --ok-bg: #e4f3ea;
+  --bad: #a81c12;
+  --bad-bg: #fdeae7;
 }
 * {
   box-sizing: border-box;
@@ -29,14 +29,21 @@ body {
 header {
   background: var(--accent);
   color: #fff;
-  padding: 14px 24px;
+  padding: 0 24px 0 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
+header .logo {
+  display: block;
+  height: 60px;
+  padding: 8px 14px;
+  background: #fff;
+}
 header h1 {
   font-size: 18px;
-  margin: 0;
+  margin: 0 auto 0 0;
+  padding-left: 16px;
   font-weight: 600;
 }
 header a {
@@ -52,7 +59,7 @@ main {
 .card {
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
   padding: 18px;
 }
 .flash {
@@ -67,8 +74,8 @@ button,
   background: var(--accent);
   color: #fff;
   border: 0;
-  border-radius: 6px;
-  padding: 8px 14px;
+  border-radius: 8px;
+  padding: 10px 16px;
   font-size: 14px;
   cursor: pointer;
   text-decoration: none;
@@ -86,4 +93,18 @@ select {
   border-radius: 6px;
   font-size: 14px;
   background: #fff;
+}
+button:hover,
+.btn:hover {
+  background: #620707;
+}
+.btn.secondary:hover {
+  background: #fbecee;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+header a:focus-visible {
+  outline-color: #fff;
 }

@@ -10,7 +10,7 @@ export const api = axios.create({
 export function errorText(error) {
   if (!error.response) return 'Cannot reach the server. Check your connection and try again.'
   if (error.response.status === 429) return 'Too many attempts. Wait a while and try again.'
-  if (error.response.status >= 500) return 'Something went wrong on the server. Please try again later.'
+  if (error.response.status >= 500 && !error.response.data?.detail) return 'Something went wrong on the server. Please try again later.'
   let data = error.response.data
   while (data && typeof data === 'object') data = Object.values(data)[0]
   return data ? String(data) : 'Something went wrong. Please try again.'

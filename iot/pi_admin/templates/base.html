@@ -12,6 +12,11 @@
   </head>
   <body>
     <header>
+      <img
+        class="logo"
+        src="{{ url_for('static', filename='upm-logo.png') }}"
+        alt="Universiti Putra Malaysia"
+      />
       <h1>Discussion Room · Pi Admin</h1>
       {% if session.get('logged_in') %}<a href="{{ url_for('logout') }}"
         >Log out</a

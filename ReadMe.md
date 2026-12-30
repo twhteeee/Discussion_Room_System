@@ -2,7 +2,7 @@
 
 A smart discussion room booking system for UPM students.
 
-- **Web application** – students sign in with their UPM email, book discussion rooms and pay a deposit via Touch 'n Go.
+- **Web application** – students sign in with their UPM email, book discussion rooms and pay a deposit with GrabPay.
 - **IoT (Raspberry Pi)** – a camera at the room door recognises the student's face and unlocks the door if they have a valid booking.
 
 ## Tech Stack
@@ -13,7 +13,7 @@ A smart discussion room booking system for UPM students.
 | Frontend | React (Vite), Axios, React Router                    |
 | Database | MySQL                                                |
 | IoT      | Raspberry Pi CM4, Python, OpenCV, MQTT (Mosquitto)   |
-| Payment  | Touch 'n Go eWallet (via payment gateway sandbox)    |
+| Payment  | GrabPay through Stripe (sandbox, no real money)      |
 
 ## Project Structure
 
@@ -179,7 +179,7 @@ New students must verify their email. While `EMAIL_HOST` is empty, the link is p
 Two more programs must keep running, each in its own terminal (with the venv active):
 
 ```bash
-python manage.py process_bookings --loop   # expires unpaid bookings, closes sessions, sends refunds
+python manage.py process_bookings --loop   # checks payments, expires unpaid bookings, closes sessions, sends refunds
 python manage.py mqtt_listener             # saves the door scans of the Pis (needs iot/mosquitto)
 ```
 
@@ -230,7 +230,20 @@ Phones only allow the camera on HTTPS, and the phone must be on the same Wi-Fi:
 4. Clean: the deposit is refunded. New rubbish: it is kept. Unsure: an admin decides on the **Admin** page.
 5. Not coming keeps the deposit. Cancelling before the start returns it.
 
-The payment page is a **mock**. Add the real Touch 'n Go sandbox in `backend/payments/gateways.py`.
+### Payment (GrabPay through Stripe)
+
+With `PAYMENT_GATEWAY=mock` the website shows a pretend payment page, which also works offline.
+With `PAYMENT_GATEWAY=stripe` the student goes to Stripe's GrabPay test page. No real money moves:
+
+1. Put the test key of a Malaysian Stripe account in `STRIPE_SECRET` (`backend/.env`) and turn on GrabPay in
+   Stripe under Settings > Payment methods.
+2. Install the Stripe CLI (`winget install Stripe.StripeCli`). Run `python manage.py stripe_listen --print-secret` and put the
+   `whsec_...` value in `STRIPE_WEBHOOK_SECRET`. It proves that a payment message really comes from Stripe.
+3. Keep this running in its own terminal, from the `backend` folder with the venv active:
+   `python manage.py stripe_listen`. It passes Stripe's messages to Django, because Stripe cannot reach `localhost`.
+
+If a message is lost, `process_bookings` still finds the payment within 30 seconds.
+GrabPay refunds can take up to 5 minutes. If GrabPay refuses one, the **Admin** page shows it.
 
 ### Rubbish detector
 

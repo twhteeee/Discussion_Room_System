@@ -146,8 +146,12 @@ PAYMENT_MINUTES = 10          # an unpaid booking expires after this
 EARLY_ENTRY_MINUTES = 10      # the door opens this long before the start time
 INSPECTION_TIMEOUT_MINUTES = 120   # no photo by then: an admin decides
 
-# Payment: only "mock" exists until a sandbox account is approved (see payments/gateways.py)
+# Payment: "stripe" (GrabPay) or "mock", the pretend payment page (see payments/gateways.py)
 PAYMENT_GATEWAY = os.getenv("PAYMENT_GATEWAY", "mock")
+STRIPE_SECRET = os.getenv("STRIPE_SECRET", "")
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+if "test" in sys.argv:        # tests never talk to Stripe
+    PAYMENT_GATEWAY, STRIPE_SECRET, STRIPE_WEBHOOK_SECRET = "mock", "", "whsec_test"
 
 # Encrypts the face data in the database. If this key is lost, every student must scan again.
 FACE_KEY = os.getenv("FACE_KEY", "")

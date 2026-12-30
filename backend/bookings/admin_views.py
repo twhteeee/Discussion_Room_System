@@ -1,13 +1,16 @@
 """API for the online admin page."""
 from datetime import date
 
+from django.db.models import Count, Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAdmin
+from payments.models import Payment
 from rooms.models import Room
 
 from . import services
@@ -123,6 +126,22 @@ class InspectionPhotoView(AdminView):
         if moment not in ("before", "after"):
             raise Http404
         return photo_response(getattr(get_object_or_404(Inspection, pk=pk), f"{moment}_photo"))
+
+
+class SummaryView(AdminView):
+    """Today's numbers for the top of the admin page."""
+
+    def get(self, request):
+        today = AccessLog.objects.filter(scanned_at__date=timezone.localdate())
+        numbers = today.aggregate(scans=Count("id"), **{
+            door.lower(): Count("id", filter=Q(door=door)) for door in AccessLog.Door.values})
+        numbers["to_review"] = Inspection.objects.filter(result=Inspection.Result.UNSURE).count()
+        failed = (Payment.objects.filter(status=Payment.Status.REFUND_FAILED)
+                  .select_related("booking__room", "booking__user"))
+        numbers["failed_refunds"] = [{
+            "id": payment.id, "amount": str(payment.amount), "person": person(payment.booking.user),
+            "room": payment.booking.room.name, "start_time": payment.booking.start_time} for payment in failed]
+        return Response(numbers)
 
 
 class RoomStatusView(AdminView):

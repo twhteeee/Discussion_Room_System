@@ -186,6 +186,27 @@ class DoorTests(BookingCase):
         self.assertEqual((log.result, log.door, log.user, log.camera.name), ("GRANTED", "OPENED", self.user, "Door camera"))
         self.check(booking, "CHECKED_IN", "SUCCESS")
 
+    def test_times_for_the_countdowns(self):
+        waiting, paid = self.book(), self.paid(hours=2)
+        data = {b["id"]: b for b in self.client.get("/api/bookings/").json()}
+        parse = lambda value: value and datetime.fromisoformat(value)
+        self.assertEqual(parse(data[waiting.pk]["pay_before"]), waiting.created_at + timedelta(minutes=10))
+        self.assertIsNone(data[waiting.pk]["opens_at"])
+        self.assertIsNone(data[paid.pk]["pay_before"])
+        self.assertEqual(parse(data[paid.pk]["opens_at"]), paid.start_time - timedelta(minutes=10))
+
+    def test_admin_summary(self):
+        now = timezone.now()
+        booking = self.paid()
+        self.scan(booking, at=now)
+        self.scan(booking, at=now, granted=False, door="NOT_OPENED")
+        self.scan(booking, at=now - timedelta(days=2))
+        Inspection.objects.create(booking=booking, result="UNSURE")
+        self.assertEqual(self.client.get("/api/admin/summary/").status_code, 403)
+        self.client.force_authenticate(self.make_user("boss", role="ADMIN"))
+        self.assertEqual(self.client.get("/api/admin/summary/").json(),
+                         {"scans": 2, "opened": 1, "failed": 0, "not_opened": 1, "to_review": 1, "failed_refunds": []})
+
     def test_unknown_face_and_bad_messages(self):
         booking = self.paid()
         self.scan(booking, user_id=None, booking_id=None, granted=False, door="NOT_OPENED", reason="Face not recognised")

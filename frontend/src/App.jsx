@@ -1,53 +1,66 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom'
-import { api, errorText } from './api'
+import { api } from './api'
 import { AuthContext, useAuth } from './auth'
 import Admin from './pages/Admin'
 import Bookings from './pages/Bookings'
 import Face from './pages/Face'
+import Home from './pages/Home'
 import { Login, Register, Verify } from './pages/Login'
 import Pay from './pages/Pay'
+import PayCheck from './pages/PayCheck'
 import Rooms from './pages/Rooms'
+import Icon from './ui/Icon'
+import { Skeleton } from './ui/parts'
+import UiProvider from './ui/UiProvider'
+
+const LINKS = [['/', 'home', 'Home'], ['/book', 'book', 'Book'], ['/bookings', 'list', 'My bookings'], ['/face', 'face', 'My face']]
 
 function Layout() {
   const { user, setUser } = useAuth()
+  const { pathname } = useLocation()
   const logout = () => api.post('/auth/logout/').finally(() => setUser(null))
+  const links = user?.is_admin ? [...LINKS, ['/admin', 'admin', 'Admin']] : LINKS
   return (
     <>
+      <a className="skip" href="#content">Skip to the content</a>
       <header className="top">
-        <Link to="/" className="brand">Discussion Rooms</Link>
+        <Link to="/" className="brand">
+          <img src="/upm-logo.webp" alt="Universiti Putra Malaysia" width="523" height="240" />
+          <span>Discussion Rooms</span>
+        </Link>
         {user && (
-          <nav>
-            <NavLink to="/" end>Book</NavLink>
-            <NavLink to="/bookings">My bookings</NavLink>
-            <NavLink to="/face">My face</NavLink>
-            {user.is_admin && <NavLink to="/admin">Admin</NavLink>}
-            <button className="link" onClick={logout}>Log out</button>
-          </nav>
+          <>
+            <nav aria-label="Main">
+              {links.map(([to, icon, text]) => (
+                <NavLink key={to} to={to} end={to === '/'}><Icon name={icon} size={22} /><span>{text}</span></NavLink>
+              ))}
+            </nav>
+            <button className="logout" onClick={logout}><Icon name="logout" /><span>Log out</span></button>
+          </>
         )}
       </header>
-      <main><Outlet /></main>
+      <main id="content" key={pathname} className={user ? 'with-menu' : ''}><Outlet /></main>
     </>
   )
 }
 
-/** Pages for logged-in users. First-time students must scan their face before anything else. */
 function Private({ admin = false, needsFace = false }) {
   const { user } = useAuth()
   const location = useLocation()
   if (!user) return <Navigate to="/login" state={{ from: location.pathname }} replace />
   if (admin && !user.is_admin) return <Navigate to="/" replace />
-  if (needsFace && !user.has_face) return <Navigate to={user.is_admin ? '/admin' : '/face'} replace />
+  if (needsFace && !user.has_face) return <Navigate to="/face" replace />
   return <Outlet />
 }
 
 export default function App() {
   const [user, setUser] = useState(undefined)
-  const [error, setError] = useState('')
+  const [offline, setOffline] = useState(false)
   const start = useCallback(() => {
     api.get('/auth/csrf/').then(
-      (response) => { setError(''); setUser(response.data.user) },
-      (reason) => setError(errorText(reason)),
+      (response) => { setOffline(false); setUser(response.data.user) },
+      () => setOffline(true),
     )
   }, [])
   useEffect(start, [start])
@@ -55,33 +68,44 @@ export default function App() {
   if (user === undefined) {
     return (
       <main>
-        {error ? <><p className="error" role="alert">{error}</p><button onClick={start}>Try again</button></> : <p>Loading…</p>}
+        {offline ? (
+          <div className="empty">
+            <Icon name="alert" size={36} />
+            <h1>The server does not answer</h1>
+            <p>Check your internet connection, then try again.</p>
+            <button onClick={start}>Try again</button>
+          </div>
+        ) : <Skeleton />}
       </main>
     )
   }
   return (
     <AuthContext value={{ user, setUser }}>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
-            <Route path="/verify" element={<Verify />} />
-            <Route element={<Private />}>
-              <Route path="/face" element={<Face />} />
-              <Route path="/bookings" element={<Bookings />} />
-              <Route path="/pay/:reference" element={<Pay />} />
+      <UiProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route path="/login" element={<Login />} />
+              <Route path="/register" element={<Register />} />
+              <Route path="/verify" element={<Verify />} />
+              <Route element={<Private />}>
+                <Route path="/" element={<Home />} />
+                <Route path="/face" element={<Face />} />
+                <Route path="/bookings" element={<Bookings />} />
+                <Route path="/pay/check/:payment" element={<PayCheck />} />
+                <Route path="/pay/:reference" element={<Pay />} />
+              </Route>
+              <Route element={<Private needsFace />}>
+                <Route path="/book" element={<Rooms />} />
+              </Route>
+              <Route element={<Private admin />}>
+                <Route path="/admin" element={<Admin />} />
+              </Route>
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
-            <Route element={<Private needsFace />}>
-              <Route path="/" element={<Rooms />} />
-            </Route>
-            <Route element={<Private admin />}>
-              <Route path="/admin" element={<Admin />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+          </Routes>
+        </BrowserRouter>
+      </UiProvider>
     </AuthContext>
   )
 }

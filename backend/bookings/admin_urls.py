@@ -8,5 +8,6 @@ urlpatterns = [
     path("inspections/", views.InspectionView.as_view()),
     path("inspections/<int:pk>/review/", views.ReviewView.as_view()),
     path("inspections/<int:pk>/photo/<str:moment>/", views.InspectionPhotoView.as_view()),
+    path("summary/", views.SummaryView.as_view()),
     path("rooms/", views.RoomStatusView.as_view()),
 ]
