@@ -28,6 +28,7 @@ from scan_logger import get_conn, log_scan
 SYNC_SECONDS = 30
 BLINK_TIMEOUT = 6          # seconds without a blink before it is logged as refused (blinking later still works)
 PAUSE = 5                  # seconds between two decisions
+KEEP_BOOKING = timedelta(hours=24)     # after the end time, the student's details and face are deleted from this Pi
 GONE = 2                   # seconds without a face before the next face counts as a new visitor
 
 
@@ -41,10 +42,12 @@ class State:
 
     def __init__(self):
         self.data = {"bookings": [], "faces": {}}
+        self.lock = threading.Lock()
         try:
             self.data = json.loads(config.STATE_FILE.read_text())
         except (OSError, ValueError):
             pass
+        self.forget_old()
 
     def sync(self):
         response = requests.get(f"{config.SERVER_URL}/api/device/sync/", headers=outbox.auth_header(), timeout=15)
@@ -55,6 +58,21 @@ class State:
         drift = abs((datetime.fromisoformat(data["server_time"]) - now()).total_seconds())
         if drift > 60:
             print(f"Warning: the clock of this Pi is {drift:.0f} seconds wrong")
+        with self.lock:
+            self.save(data)
+
+    def forget_old(self):
+        """Without internet no new list replaces the old one, so this Pi deletes old students by itself.
+        The door scans are not touched."""
+        with self.lock:
+            bookings = [b for b in self.data["bookings"] if datetime.fromisoformat(b["end"]) + KEEP_BOOKING > now()]
+            users = {str(b["user_id"]) for b in bookings}
+            faces = {user: face for user, face in self.data["faces"].items() if user in users}
+            if (len(bookings), len(faces)) != (len(self.data["bookings"]), len(self.data["faces"])):
+                self.save(self.data | {"bookings": bookings, "faces": faces})
+                print("Deleted the details and faces of bookings that ended more than 24 hours ago")
+
+    def save(self, data):
         self.data = data
         temp = config.STATE_FILE.with_suffix(".tmp")
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
@@ -188,6 +206,7 @@ def main():
     door = Door(FaceEngine(), State(), get_lock(), args.debug)
 
     repeat("sync", door.state.sync, SYNC_SECONDS)
+    repeat("old bookings", door.state.forget_old, 5 * 60)
     repeat("sender", outbox.Sender().run_once, 2)
     repeat("room", lambda: room_camera.finish_sessions(now()), 15)
     repeat("cleanup", delete_old_snapshots, 60 * 60)

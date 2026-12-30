@@ -1,5 +1,8 @@
 from django.contrib import admin
+from django.db import transaction
+
 from .models import AccessLog, Booking, Inspection
+from .services import lock_for_booking
 
 
 @admin.register(Booking)
@@ -8,6 +11,13 @@ class BookingAdmin(admin.ModelAdmin):
     list_filter = ("status", "room")
     search_fields = ("user__email", "room__name")
     date_hierarchy = "start_time"
+
+    @transaction.atomic
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        if request.method == "POST":           # the form checks for overlaps, so lock before that, like create_booking
+            ids = [[v for v in (request.POST.get(name, ""),) if v.isdigit()] for name in ("user", "room")]
+            lock_for_booking(*ids)
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
 
 @admin.register(AccessLog)

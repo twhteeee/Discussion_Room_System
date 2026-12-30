@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import face_engine
+from .limits import Limit, client_address
 from .models import FaceEmbedding, User
 from .permissions import is_admin
 from .serializers import RegisterSerializer
@@ -30,6 +31,7 @@ def user_data(user):
         "is_admin": is_admin(user),
         "has_face": face_date is not None,
         "face_registered_at": face_date,
+        "idle_seconds": settings.SESSION_COOKIE_AGE,       # the website warns before this time is over
     }
 
 
@@ -45,11 +47,12 @@ class CsrfView(APIView):
 @method_decorator(csrf_protect, name="dispatch")
 class PublicView(APIView):
     permission_classes = [AllowAny]
-    throttle_scope = "auth"
 
     def get_throttles(self):
-        from rest_framework.throttling import ScopedRateThrottle
-        return [ScopedRateThrottle()]
+        # Many students share one address on campus Wi-Fi, so the strict limit is per account
+        limits = [Limit("address", client_address(self.request))]
+        email = str(self.request.data.get("email", "")).strip().lower()
+        return limits + [Limit("account", email)] if email else limits
 
 
 class RegisterView(PublicView):
@@ -122,11 +125,9 @@ class MeView(APIView):
 class FaceView(APIView):
     """First-time users scan their face with the phone camera. Only the numbers are stored, not the photos."""
     parser_classes = [MultiPartParser]
-    throttle_scope = "face"
 
     def get_throttles(self):
-        from rest_framework.throttling import ScopedRateThrottle
-        return [ScopedRateThrottle()] if self.request.method == "POST" else []
+        return [Limit("face", self.request.user.pk)] if self.request.method == "POST" else []
 
     def post(self, request):
         if request.data.get("consent") != "true":

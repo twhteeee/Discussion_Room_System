@@ -29,14 +29,13 @@ class SlotView(APIView):
             day = date.fromisoformat(request.query_params.get("date", ""))
         except ValueError:
             raise ValidationError({"detail": "Use a date like 2026-12-31."})
-        services.expire_unpaid()
+        services.tidy()
         return Response(services.day_slots(room, day))
 
 
 class BookingView(APIView):
     def get(self, request):
-        services.expire_unpaid()
-        services.finish_bookings()
+        services.tidy()
         bookings = (request.user.bookings.select_related("room", "inspection").prefetch_related("payments")[:100])
         return Response(BookingSerializer(bookings, many=True).data)
 

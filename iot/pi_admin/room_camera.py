@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 """
 PHOTO_DIR = config.DATA_DIR / "room_photos"
+KEEP_SESSION = timedelta(hours=24)
 LEAVE_TIME = timedelta(minutes=2)      # time to walk out before the "after" photo
 
 
@@ -59,6 +60,10 @@ def finish_sessions(now, image=None, leave_time=LEAVE_TIME):
     try:
         ended = [row["booking_id"] for row in conn.execute("SELECT * FROM sessions WHERE after_done = 0")
                  if datetime.fromisoformat(row["ends_at"]) + leave_time <= now]
+        for row in conn.execute("SELECT * FROM sessions WHERE after_done = 1").fetchall():
+            if datetime.fromisoformat(row["ends_at"]) + KEEP_SESSION <= now:
+                conn.execute("DELETE FROM sessions WHERE booking_id = ?", (row["booking_id"],))
+        conn.commit()
         if not ended:
             return
         if image is None:

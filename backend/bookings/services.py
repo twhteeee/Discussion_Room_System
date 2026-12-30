@@ -1,9 +1,14 @@
 """The booking rules: booking, cancelling, check-in at the door and settling the deposit."""
+import functools
+import logging
+import random
+import threading
 from datetime import datetime, time, timedelta
+from time import monotonic, sleep
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 
 from payments import services as payments
@@ -12,6 +17,7 @@ from rooms.models import Camera, Room
 from . import rubbish
 from .models import AccessLog, Booking, Inspection
 
+logger = logging.getLogger(__name__)
 Status = Booking.Status
 Result = Inspection.Result
 PI_SILENT = timedelta(minutes=2)      # a working Pi contacts the server every 30 seconds
@@ -21,7 +27,28 @@ class BookingError(Exception):
     """A rule was broken. The message is shown to the student."""
 
 
+def retry_deadlock(function):
+    """MySQL stops one of two transactions that wait for each other. Nothing was saved, so it can simply run again."""
+    @functools.wraps(function)
+    def run(*args, **kwargs):
+        for attempt in range(4):
+            try:
+                return function(*args, **kwargs)
+            except OperationalError as error:
+                if error.args[0] != 1213 or attempt == 3 or connection.in_atomic_block:
+                    raise
+                sleep(random.uniform(0.02, 0.1) * (attempt + 1))
+    return run
+
+
 # ---------- booking ----------
+def lock_for_booking(user_ids, room_ids):
+    """Everyone who books or changes a booking waits here for the same student or room, so two people cannot pass the
+    overlap check together. Always students first and in this order, to avoid deadlocks. Needs a transaction."""
+    list(get_user_model().objects.select_for_update().filter(pk__in=user_ids).order_by("pk").values_list("pk"))
+    return list(Room.objects.select_for_update().filter(pk__in=room_ids).order_by("pk"))
+
+
 def expire_unpaid(now=None):
     """Free the rooms held by bookings that were not paid in time."""
     now = now or timezone.now()
@@ -70,27 +97,29 @@ def _check_times(start, end, now):
         raise BookingError(f"You can book at most {settings.MAX_DAYS_AHEAD} days ahead.")
 
 
+@retry_deadlock
 def create_booking(user, room_id, start, end, now=None):
     now = now or timezone.now()
     if not user.face_embeddings.filter(consent_given=True).exists():
         raise BookingError("Register your face before booking.")
     _check_times(start, end, now)
     expire_unpaid(now)
+    taken = BookingError("This room is already booked for the selected time.")
+    if Booking.has_overlap(room_id, start, end):
+        raise taken                    # the quick answer when many want the same slot; the real check is below
     with transaction.atomic():
-        # Locking the user and the room makes simultaneous requests wait here, so two people
-        # cannot pass the overlap check together. Always in this order, to avoid deadlocks.
-        get_user_model().objects.select_for_update().get(pk=user.pk)
-        room = Room.objects.select_for_update().filter(pk=room_id, is_active=True).first()
+        room = next((r for r in lock_for_booking([user.pk], [room_id]) if r.is_active), None)
         if room is None:
             raise BookingError("This room is not available.")
         if Booking.has_overlap(room.pk, start, end):
-            raise BookingError("This room is already booked for the selected time.")
+            raise taken
         if Booking.objects.filter(user=user, status__in=Booking.ACTIVE_STATUSES,
                                   start_time__lt=end, end_time__gt=start).exists():
             raise BookingError("You already have a booking at this time.")
         return Booking.objects.create(user=user, room=room, start_time=start, end_time=end)
 
 
+@retry_deadlock
 @transaction.atomic
 def cancel_booking(booking_id, now=None):
     """Cancelling before the start time returns the full deposit."""
@@ -184,6 +213,23 @@ def finish_bookings(now=None):
                                         Result.CLEAN, Result.DIRTY, Result.UNSURE])
     for booking in silent.distinct():
         _ask_admin(booking, "No photo was received after the session.")
+
+
+_tidy = {"lock": threading.Lock(), "last": 0.0}
+
+
+def tidy():
+    """Close old bookings before a page is shown. With many visitors, only one of them does it every few seconds."""
+    if monotonic() - _tidy["last"] < settings.TIDY_SECONDS or not _tidy["lock"].acquire(blocking=False):
+        return
+    try:
+        _tidy["last"] = monotonic()
+        expire_unpaid()
+        finish_bookings()
+    except OperationalError:
+        logger.exception("Old bookings could not be closed, process_bookings tries again")
+    finally:
+        _tidy["lock"].release()
 
 
 def _ask_admin(booking, note):

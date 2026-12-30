@@ -210,7 +210,7 @@ python manage.py test
 ```
 
 Without MySQL rights for a test database, use SQLite: `$env:DB_ENGINE="sqlite"; python manage.py test`.
-This skips the test where two students book at the same moment, because that needs MySQL.
+This skips the tests where people book at the same moment, because they need MySQL.
 
 ---
 
@@ -244,6 +244,18 @@ Phones only allow the camera on HTTPS, and the phone must be on the same Wi-Fi:
 4. Clean: the deposit is refunded. New rubbish: it is kept. Unsure: an admin decides on the **Admin** page.
 5. No check-in before the end: the deposit is not refundable. Only cancelling before the start returns it.
    If the Pi was offline, the booking also appears under Room checks, where an admin can still return the deposit.
+
+### Many users and security
+
+- **One slot, one student:** `create_booking` runs in a transaction that locks the student and the room before it checks the
+  slot. Django admin uses the same locks. The others get "already booked".
+- **Login:** the browser gets a random session ID in a cookie that JavaScript cannot read. The login ends after **1 hour without
+  use**. The automatic refresh of a page is not use (`accounts/sessions.py`).
+- **Limits:** 10 login tries per minute per account, 1200 per network address, because campus Wi-Fi can share one address
+  (`TRY_LIMITS` in `settings.py`).
+- **On the Pi:** the student's face is deleted soon after the booking. Without internet, the face and booking details are deleted
+  24 hours after the end time. The door scans stay.
+- **A real server for 1000 users:** see [deploy/README.md](deploy/README.md). `runserver` is only for development.
 
 ### Payment (GrabPay through Stripe)
 

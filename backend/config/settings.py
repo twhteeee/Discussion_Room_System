@@ -49,11 +49,13 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "accounts.sessions.IdleLogout",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
+DJANGO_ADMIN_URL = os.getenv("DJANGO_ADMIN_URL", "admin/")   # the website has its own /admin page, so the real server uses another path
 WSGI_APPLICATION = "config.wsgi.application"
 AUTH_USER_MODEL = "accounts.User"
 
@@ -90,6 +92,9 @@ DATABASES = {
         "PASSWORD": os.getenv("DB_PASSWORD"),
         "HOST": os.getenv("DB_HOST"),
         "PORT": os.getenv("DB_PORT"),
+        # Seconds that a connection is reused. Keep 0 with runserver, the real server uses 60
+        "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "0")),
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {"charset": "utf8mb4"},
     }
 }
@@ -106,6 +111,7 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "static_files"        # python manage.py collectstatic, only for the real server
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Allow the React dev server to call the API
@@ -113,11 +119,18 @@ CORS_ALLOWED_ORIGINS = ["http://localhost:5173"]
 CORS_ALLOW_CREDENTIALS = True
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["accounts.sessions.LoginSession"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
-    "DEFAULT_THROTTLE_RATES": {"auth": "20/min", "face": "20/hour"},
 }
+
+# Sessions: the browser only holds a random session ID. JavaScript cannot read that cookie
+SESSION_COOKIE_AGE = 60 * 60      # logged out after 1 hour without use, see accounts/sessions.py
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"   # not "Strict", or students are logged out when they return from GrabPay
+
+# Most tries and the period in seconds, see accounts/limits.py
+TRY_LIMITS = {"account": (10, 60), "address": (1200, 60), "face": (20, 60 * 60)}
 
 # Face and room photos. Never served by URL: only logged-in admins get them through the API.
 MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", BASE_DIR / "media"))
@@ -144,6 +157,7 @@ MAX_BOOKING_HOURS = 3
 MAX_DAYS_AHEAD = 14
 PAYMENT_MINUTES = 10          # an unpaid booking expires after this
 EARLY_ENTRY_MINUTES = 10      # the door opens this long before the start time
+TIDY_SECONDS = 0 if "test" in sys.argv else 5    # opening a page closes old bookings at most this often
 INSPECTION_TIMEOUT_MINUTES = 120   # no photo by then: an admin decides
 
 # Payment: "stripe" (GrabPay) or "mock", the pretend payment page (see payments/gateways.py)

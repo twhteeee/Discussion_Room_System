@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { markUse } from '../activity'
 import { api, errorText } from '../api'
 import { useAuth } from '../auth'
 import Icon from '../ui/Icon'
@@ -57,10 +58,13 @@ function Password({ hint, ...props }) {
 }
 
 export function Login() {
-  const { user, setUser } = useAuth()
+  const { user, setUser, reason, setReason } = useAuth()
   const location = useLocation()
   const { submit, busy, error } = useSubmit(async (form) => {
-    setUser((await api.post('/auth/login/', form)).data.user)
+    const { data } = await api.post('/auth/login/', form)
+    markUse()
+    setReason('')
+    setUser(data.user)
   })
   if (user) return <Navigate to={location.state?.from ?? '/'} replace />
   return (
@@ -68,6 +72,7 @@ export function Login() {
       <title>Log in – Discussion Rooms</title>
       <form className="stack" onSubmit={submit}>
         <h1>Log in</h1>
+        {reason && <p className="note" role="status"><Icon name="clock" />{reason}</p>}
         <label>UPM email<input name="email" type="email" autoComplete="email" required /></label>
         <Password autoComplete="current-password" />
         <ErrorNote>{error}</ErrorNote>

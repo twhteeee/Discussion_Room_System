@@ -1,5 +1,7 @@
 import json
 import re
+import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
@@ -13,7 +15,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
-from . import face_engine
+from . import face_engine, limits
 from .models import FaceEmbedding, User
 
 ACCOUNT = {"name": "Ali", "matric_no": "a123456", "email": "Ali@student.upm.edu.my", "password": "blue-River-77"}
@@ -21,6 +23,59 @@ ACCOUNT = {"name": "Ali", "matric_no": "a123456", "email": "Ali@student.upm.edu.
 
 def photos(count=3):
     return [SimpleUploadedFile(f"{i}.jpg", b"photo", "image/jpeg") for i in range(count)]
+
+
+class SessionTests(TestCase):
+    """A login ends after 1 hour without use. The automatic refresh of a page is not use."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("ali", ACCOUNT["email"], "x", is_staff=True, is_superuser=True)
+        self.client.force_login(self.user)
+        self.start = time.time()
+
+    def get(self, minutes, path="/api/auth/me/", **headers):
+        with patch("accounts.sessions.time.time", return_value=self.start + minutes * 60):
+            return self.client.get(path, headers=headers).status_code
+
+    def test_refresh_is_not_use(self):
+        self.assertEqual([self.get(m) for m in (20, 40, 59)], [200, 200, 200])
+        self.assertEqual(self.get(61), 401)
+        self.assertEqual(self.get(1), 401)                       # really gone from the server
+
+    def test_use_keeps_the_login(self):
+        self.assertEqual([self.get(m, **{"X-Active": "1"}) for m in (50, 100, 150)], [200, 200, 200])
+        self.assertEqual((self.get(205), self.get(211)), (200, 401))
+
+    def test_django_admin(self):
+        self.assertEqual([self.get(m, "/admin/") for m in (50, 100, 161)], [200, 200, 302])
+
+    def test_cookie(self):
+        self.get(5, **{"X-Active": "1"})
+        cookie = self.client.cookies["sessionid"]
+        self.assertEqual((cookie["max-age"], cookie["httponly"], cookie["samesite"]), (3600, True, "Lax"))
+
+
+class LimitTests(TestCase):
+    def test_tries_per_account(self):
+        def login(email, address="10.0.0.1"):
+            return self.client.post("/api/auth/login/", {"email": email, "password": "x"}, REMOTE_ADDR=address).status_code
+        with patch("accounts.limits.time.time", return_value=1_000_000_000):
+            self.assertEqual({login("ali@upm.edu.my", f"10.0.0.{i}") for i in range(10)}, {400})
+            self.assertEqual(login(" ALI@upm.edu.my"), 429)      # another address does not help
+            self.assertEqual(login("mei@upm.edu.my"), 400)       # others are not blocked
+        with patch("accounts.limits.time.time", return_value=1_000_000_060):
+            self.assertEqual(login("ali@upm.edu.my"), 400)
+
+    def test_address_cannot_be_made_up(self):
+        def address(remote, forwarded):
+            return limits.client_address(SimpleNamespace(META={"REMOTE_ADDR": remote, "HTTP_X_FORWARDED_FOR": forwarded}))
+        self.assertEqual(address("127.0.0.1", "1.1.1.1, 10.0.0.9"), "10.0.0.9")
+        self.assertEqual(address("10.0.0.9", "1.1.1.1"), "10.0.0.9")
+
+    def test_old_counters_are_deleted(self):
+        limits.count_try("account", "ali", 60, now=1000)
+        limits.delete_old_tries()
+        self.assertFalse(limits.TryCount.objects.exists())
 
 
 class AccountTests(TestCase):

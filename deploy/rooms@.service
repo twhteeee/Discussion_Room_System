@@ -1,0 +1,19 @@
+# Copy to /etc/systemd/system/. One file for the three programs:
+#   systemctl enable --now rooms@web rooms@mqtt rooms@jobs
+[Unit]
+Description=Discussion rooms: %i
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+User=rooms
+WorkingDirectory=/srv/rooms/backend
+Environment=PATH=/srv/rooms/backend/venv/bin:/usr/bin:/bin PYTHONUNBUFFERED=1
+ExecStart=/bin/sh /srv/rooms/deploy/start.sh %i
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

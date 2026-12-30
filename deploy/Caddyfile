@@ -1,0 +1,30 @@
+# Copy to /etc/caddy/Caddyfile and change the first line to your domain. Caddy gets the HTTPS certificate by itself.
+rooms.example.com {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+	}
+	request_body {
+		max_size 30MB
+	}
+
+	# Django: the API and its own admin pages
+	@django path /api/* /django-admin/*
+	handle @django {
+		reverse_proxy 127.0.0.1:8000
+	}
+	handle_path /static/* {
+		root * /srv/rooms/backend/static_files
+		file_server
+	}
+
+	# The website (npm run build)
+	handle {
+		root * /srv/rooms/frontend/dist
+		try_files {path} /index.html
+		file_server
+	}
+}

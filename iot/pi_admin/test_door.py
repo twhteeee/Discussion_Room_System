@@ -90,6 +90,24 @@ class DoorTest(unittest.TestCase):
             decision = self.door.process(FRAME, 100 + i * 0.2)
         return decision
 
+    def test_old_students_are_deleted_without_internet(self):
+        for hours, kept in ((23.9, True), (24.1, False)):
+            self.door.state.data = state(end=-hours * 60)
+            log_scan(FRAME, "SUCCESS", "Ali", 0.9, "Booking confirmed")
+            self.door.state.forget_old()
+            self.assertEqual((bool(self.door.state.data["bookings"]), bool(self.door.state.data["faces"])), (kept, kept))
+        self.assertNotIn("Ali", config.STATE_FILE.read_text())
+        self.assertEqual(len(rows("scans")), 2)                      # the door scans stay
+        config.STATE_FILE.write_text(json.dumps(state(end=-25 * 60)))
+        self.assertEqual(door_service.State().data["faces"], {})     # also when a Pi was switched off
+
+    def test_face_stays_for_the_next_booking(self):
+        data = state(end=-25 * 60)
+        data["bookings"] += state()["bookings"]
+        self.door.state.data = data
+        self.door.state.forget_old()
+        self.assertEqual((len(self.door.state.data["bookings"]), list(self.door.state.data["faces"])), (1, ["1"]))
+
     def test_blink_and_booking_open_the_door(self):
         with patch("room_camera.capture", return_value=FRAME):
             self.assertTrue(self.blink().granted)

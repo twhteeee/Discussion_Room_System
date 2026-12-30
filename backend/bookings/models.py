@@ -32,7 +32,10 @@ class Booking(models.Model):
 
     class Meta:
         ordering = ["-start_time"]
-        indexes = [models.Index(fields=["room", "start_time", "end_time"])]
+        indexes = [
+            models.Index(fields=["room", "start_time", "end_time"]),
+            models.Index(fields=["status", "end_time"]),       # finding unpaid and finished bookings stays fast
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=Q(end_time__gt=F("start_time")),
@@ -59,7 +62,7 @@ class Booking(models.Model):
     def clean(self):
         if self.start_time and self.end_time and self.end_time <= self.start_time:
             raise ValidationError("End time must be after start time.")
-        if self.room_id and self.start_time and self.end_time:
+        if self.room_id and self.start_time and self.end_time and self.status in self.ACTIVE_STATUSES:
             if Booking.has_overlap(self.room_id, self.start_time, self.end_time, exclude_pk=self.pk):
                 raise ValidationError("This room is already booked for the selected time.")
 

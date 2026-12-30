@@ -9,8 +9,8 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection
-from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.db import OperationalError, connection
+from django.test import Client, TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -166,6 +166,64 @@ class RaceTest(Helpers, TransactionTestCase):
         [t.start() for t in threads]
         [t.join() for t in threads]
         self.assertEqual(sorted(results), ["ok", "taken"])
+
+    def test_student_and_admin_at_the_same_moment(self):
+        """The admin moves a booking to the slot that a student is booking."""
+        self.prepare()
+        boss = self.make_user("boss", is_staff=True, is_superuser=True)
+        for i in range(5):
+            Booking.objects.all().delete()
+            moved = Booking.objects.create(user=self.make_user(f"mei{i}"), room=self.room, status="CONFIRMED",
+                                           start_time=self.start + timedelta(hours=3), end_time=self.end + timedelta(hours=3))
+            barrier = threading.Barrier(2)
+
+            def student():
+                barrier.wait()
+                try:
+                    services.create_booking(self.user, self.room.pk, self.start, self.end)
+                except services.BookingError:
+                    pass
+                finally:
+                    connection.close()
+
+            def admin():
+                client = Client()
+                client.force_login(boss)
+                start, end = timezone.localtime(self.start), timezone.localtime(self.end)
+                barrier.wait()
+                try:
+                    client.post(f"/admin/bookings/booking/{moved.pk}/change/", {
+                        "user": moved.user_id, "room": self.room.pk, "status": "CONFIRMED",
+                        "start_time_0": f"{start:%Y-%m-%d}", "start_time_1": f"{start:%H:%M:%S}",
+                        "end_time_0": f"{end:%Y-%m-%d}", "end_time_1": f"{end:%H:%M:%S}"})
+                finally:
+                    connection.close()
+
+            threads = [threading.Thread(target=f) for f in (student, admin)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            self.assertEqual(Booking.objects.filter(start_time=self.start).count(), 1)
+
+
+class BusyTests(BookingCase):
+    def test_deadlock_is_tried_again(self):
+        calls = []
+
+        @services.retry_deadlock
+        def job():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OperationalError(1213, "Deadlock found")
+            return "saved"
+
+        with patch.object(services, "connection", in_atomic_block=False), patch.object(services, "sleep"):
+            self.assertEqual(job(), "saved")
+
+    @override_settings(TIDY_SECONDS=60)
+    def test_many_page_views_tidy_once(self):
+        with patch.dict(services._tidy, last=-1000.0), patch.object(services, "finish_bookings") as finish:
+            [self.client.get("/api/bookings/") for _ in range(5)]
+        self.assertEqual(finish.call_count, 1)
 
 
 class DoorTests(BookingCase):

@@ -19,6 +19,14 @@ class User(AbstractUser):
     def __str__(self):
         return self.email
 
+
+class TryCount(models.Model):
+    """How often something was tried in one minute or hour, see limits.py."""
+    key = models.CharField(max_length=64, unique=True)
+    count = models.PositiveIntegerField()
+    ends_at = models.BigIntegerField(db_index=True)              # unix time, deleted after this
+
+
 class FaceEmbedding(models.Model):
     """A face 'fingerprint' (list of numbers) produced by the face recognition model.
     We store the numbers, not the photo, which is better for privacy (PDPA)."""

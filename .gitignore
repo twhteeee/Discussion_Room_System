@@ -22,6 +22,7 @@ iot/venv/
 # Photos, models and test data
 backend/media/
 backend/test.sqlite3
+backend/static_files/
 iot/pi_admin/face_recognition/face_recognition_sface_2021dec.onnx
 iot/pi_admin/face_recognition/open_closed_eye.onnx
 iot/mosquitto/certs/
