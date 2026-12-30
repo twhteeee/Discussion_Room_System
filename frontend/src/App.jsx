@@ -9,6 +9,7 @@ import Home from './pages/Home'
 import { Login, Register, Verify } from './pages/Login'
 import Pay from './pages/Pay'
 import PayCheck from './pages/PayCheck'
+import PiAdmin from './pages/PiAdmin'
 import Rooms from './pages/Rooms'
 import Icon from './ui/Icon'
 import { Skeleton } from './ui/parts'
@@ -100,6 +101,7 @@ export default function App() {
               </Route>
               <Route element={<Private admin />}>
                 <Route path="/admin" element={<Admin />} />
+                <Route path="/admin/pi/:room" element={<PiAdmin />} />
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>

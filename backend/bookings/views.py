@@ -36,6 +36,7 @@ class SlotView(APIView):
 class BookingView(APIView):
     def get(self, request):
         services.expire_unpaid()
+        services.finish_bookings()
         bookings = (request.user.bookings.select_related("room", "inspection").prefetch_related("payments")[:100])
         return Response(BookingSerializer(bookings, many=True).data)
 

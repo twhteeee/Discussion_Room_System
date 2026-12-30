@@ -165,9 +165,9 @@ RUBBISH_SURE = 0.5            # at or above: definitely rubbish
 RUBBISH_MAYBE = 0.25          # between the two: ask an admin
 
 # MQTT broker
-MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
+MQTT_HOST = os.getenv("MQTT_HOST") or "localhost"
 MQTT_PORT = int(os.getenv("MQTT_PORT", "8883"))
-MQTT_USERNAME = os.getenv("MQTT_USERNAME", "backend")
+MQTT_USERNAME = os.getenv("MQTT_USERNAME") or "backend"
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
 MQTT_TLS = os.getenv("MQTT_TLS", "True") == "True"
 MQTT_CA_CERT = os.getenv("MQTT_CA_CERT", "") or None

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, errorText } from '../api'
-import { day, money, range } from '../format'
+import { clock, day, money, range } from '../format'
 import Icon from '../ui/Icon'
 import { useUi } from '../ui/context'
 import { Countdown, Empty, ErrorNote, Segments, Skeleton, Tag } from '../ui/parts'
@@ -20,19 +20,34 @@ const STATUS = {
 }
 const ACTIVE = ['PENDING_PAYMENT', 'CONFIRMED', 'CHECKED_IN']
 
+/** No check-in, no refund: what the student can still do about the deposit. */
+function rule({ status, start_time: start, end_time: end, deposit_status: deposit, inspection_result: result }, now) {
+  if (status === 'CONFIRMED') {
+    return new Date(start) > now
+      ? `Cancel before ${clock(start)} on ${day(start)} to get your deposit back.`
+      : `Check in before ${clock(end)}, or your deposit is not refundable.`
+  }
+  if (status === 'NO_SHOW' && deposit === 'FORFEITED') {
+    return result === 'UNSURE'
+      ? 'You did not check in. The door camera was offline, so an admin is checking whether the door worked.'
+      : 'You did not check in and did not cancel before the start.'
+  }
+  return null
+}
+
 /** Paid -> checked in -> room check -> deposit. Each step is done, current, failed or still to come. */
 function timeline({ status, deposit_status: deposit, inspection_result: result }) {
   const came = ['CHECKED_IN', 'COMPLETED'].includes(status)
   const checked = ['CLEAN', 'DIRTY'].includes(result)
   const steps = [['Paid', 'done'], ['Checked in', came ? 'done' : 'next'],
     ['Room check', checked ? 'done' : 'next'], ['Deposit returned', 'next']]
-  if (status === 'NO_SHOW') steps[1] = ['Did not come', 'failed']
   if (result === 'DIRTY') steps[2] = ['Rubbish found', 'failed']
   if (status === 'COMPLETED' && !checked) steps[2] = [result === 'UNSURE' ? 'An admin is checking' : 'Checking the room', 'current']
   if (deposit === 'REFUND_PENDING') steps[3] = ['Returning deposit', 'current']
   if (deposit === 'REFUNDED') steps[3] = ['Deposit returned', 'done']
   if (deposit === 'REFUND_FAILED') steps[3] = ['Return delayed', 'failed']
-  if (deposit === 'FORFEITED') steps[3] = ['Deposit kept', 'failed']
+  if (deposit === 'FORFEITED') steps[3] = [status === 'NO_SHOW' ? 'Deposit not refundable' : 'Deposit kept', 'failed']
+  if (status === 'NO_SHOW') return [steps[0], ['Did not come', 'failed'], steps[3]] // no room check needed
   return steps
 }
 
@@ -50,6 +65,7 @@ function Card({ booking, now, onPay, onCancel, busy }) {
   const [text, tone] = STATUS[booking.status]
   const waiting = booking.status === 'PENDING_PAYMENT'
   const canCancel = (waiting || booking.status === 'CONFIRMED') && new Date(booking.start_time) > now
+  const hint = rule(booking, now)
   const showSteps = ['CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'NO_SHOW'].includes(booking.status)
   return (
     <li className="card booking">
@@ -70,6 +86,7 @@ function Card({ booking, now, onPay, onCancel, busy }) {
         </ol>
       )}
       {(!showSteps || booking.deposit_status === 'REFUND_FAILED') && depositLine(booking) && <p>{depositLine(booking)}</p>}
+      {hint && <p>{hint}</p>}
       {(waiting || canCancel) && (
         <div className="actions">
           {waiting && <button disabled={busy} onClick={() => onPay(booking)}>Pay {money(booking.room.deposit_amount)} with GrabPay</button>}

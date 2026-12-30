@@ -1,7 +1,10 @@
 # The website reads everything
 user backend
 topic read rooms/#
+topic write rooms/+/request
 
 # A Pi logs in with its room code (%u) and can only write about its own room
 pattern write rooms/%u/scan
 pattern write rooms/%u/heartbeat
+pattern write rooms/%u/reply/#
+pattern read rooms/%u/request

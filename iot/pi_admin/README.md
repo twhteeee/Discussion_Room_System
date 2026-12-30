@@ -13,6 +13,8 @@ pi_admin/
 ├── access_rules.py     # may this face open the door now?
 ├── door_lock.py        # relay on a GPIO pin
 ├── room_camera.py      # photos before and after a session
+├── remote_admin.py     # answers the Pi admin page of the website (MQTT)
+├── secure.py           # encrypts all MQTT messages with DEVICE_KEY
 ├── outbox.py           # sends scans (MQTT) and photos (HTTPS), waits while offline
 ├── download_models.py  # gets the AI models
 ├── test_door.py        # python -m unittest test_door
@@ -132,5 +134,6 @@ Do the same for the door: copy the file to `door-service.service` and change `ad
 ## Notes
 
 - Add `data/` and `.env` to `.gitignore` – face snapshots are personal data (PDPA).
-- Use only on your private network; do not expose port 5000 to the internet.
+- Use only on your private network; do not expose port 5000 to the internet. From anywhere else, use the website: Admin > Rooms > Open Pi admin.
+  It asks this Pi over MQTT, so `door_service.py` must be running.
 - Snapshots are deleted after 30 days. The same scans are sent to the main website.

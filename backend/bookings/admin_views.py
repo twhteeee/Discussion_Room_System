@@ -1,17 +1,19 @@
 """API for the online admin page."""
+import base64
 from datetime import date
 
 from django.db.models import Count, Q
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAdmin
 from payments.models import Payment
-from rooms.models import Room
+from rooms import pi
+from rooms.models import Device, Room
 
 from . import services
 from .models import AccessLog, Inspection
@@ -150,6 +152,43 @@ class RoomStatusView(AdminView):
         for room in Room.objects.select_related("device").prefetch_related("cameras"):
             device = getattr(room, "device", None)
             data.append({"id": room.id, "code": room.code, "name": room.name,
+                         "has_pi": bool(device and device.is_active),
                          "last_seen": device.last_seen if device else None,
                          "cameras": [{"id": c.id, "name": c.name, "kind": c.kind} for c in room.cameras.all()]})
         return Response(data)
+
+
+class PiUnavailable(APIException):
+    status_code = 503
+
+
+class PiView(AdminView):
+    """What the admin page on the Pi itself shows. The Pi answers over MQTT, so it is not open to the Internet."""
+
+    def ask(self, pk, what, **options):
+        device = get_object_or_404(Device.objects.select_related("room"), room_id=pk, is_active=True)
+        try:
+            return device, pi.ask(device, what, **options)
+        except pi.PiError as error:
+            raise PiUnavailable(str(error))
+
+    def get(self, request, pk):
+        params = request.query_params
+        day, page = params.get("date", ""), params.get("page", "1")
+        try:
+            day = day and date.fromisoformat(day).isoformat()
+        except ValueError:
+            raise ValidationError({"detail": "Use a date like 2026-12-31."})
+        device, reply = self.ask(pk, "scans", date=day, status=params.get("status", ""),
+                                 page=max(int(page), 1) if page.isdigit() else 1)
+        return Response({"room": device.room.name, "code": device.room.code} | reply)
+
+
+class PiPhotoView(PiView):
+    def get(self, request, pk, scan):
+        photo = self.ask(pk, "photo", scan=scan)[1].get("photo")
+        if not photo:
+            raise Http404
+        response = HttpResponse(base64.b64decode(photo), content_type="image/jpeg")
+        response["Cache-Control"] = "private, no-store"
+        return response

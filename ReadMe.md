@@ -12,7 +12,7 @@ A smart discussion room booking system for UPM students.
 | Backend  | Python, Django 5.2, Django REST Framework            |
 | Frontend | React (Vite), Axios, React Router                    |
 | Database | MySQL                                                |
-| IoT      | Raspberry Pi CM4, Python, OpenCV, MQTT (Mosquitto)   |
+| IoT      | Raspberry Pi CM4, Python, OpenCV, MQTT (EMQX Cloud)  |
 | Payment  | GrabPay through Stripe (sandbox, no real money)      |
 
 ## Project Structure
@@ -30,7 +30,7 @@ Discussion_Room_System/
 ├── frontend/           # React (Vite) app
 ├── iot/
 │   ├── pi_admin/       # Raspberry Pi: door service and local admin page
-│   └── mosquitto/      # MQTT broker settings
+│   └── mosquitto/      # Settings for your own MQTT broker (optional)
 └── ml/                 # Training of the rubbish detector
 ```
 
@@ -180,16 +180,30 @@ Two more programs must keep running, each in its own terminal (with the venv act
 
 ```bash
 python manage.py process_bookings --loop   # checks payments, expires unpaid bookings, closes sessions, sends refunds
-python manage.py mqtt_listener             # saves the door scans of the Pis (needs iot/mosquitto)
+python manage.py mqtt_listener             # saves the door scans of the Pis (needs 4.7)
 ```
 
-### 4.7 Add a room and its Raspberry Pi
+### 4.7 MQTT broker (EMQX Cloud)
+
+The Pis send door scans to the website through this broker, and the website asks a Pi for its admin page through it.
+A Pi only connects outwards, so nothing on it is open to the Internet.
+
+1. Create a free account and a **Serverless** deployment on https://cloud.emqx.com (free, no installation).
+2. In the deployment, open **Access Control > Authentication** and add two users: one for the website, one for the Pi.
+3. Put the address from the **Overview** page (without `https://` and port) and the first login in `backend/.env`, and the same
+   address with the second login in `.env` on the Pi: `MQTT_HOST`, `MQTT_PORT=8883`, `MQTT_USERNAME`, `MQTT_PASSWORD`.
+4. Restart Django, `mqtt_listener` and `door_service.py`. Both programs print "Connected to the MQTT broker".
+
+Every message is encrypted with the `DEVICE_KEY` of the Pi, so EMQX cannot read names or faces.
+To open the admin page of a Pi: website > **Admin** > **Rooms** > **Open Pi admin**.
+
+### 4.8 Add a room and its Raspberry Pi
 
 1. Add the room in http://127.0.0.1:8000/admin. Its **code** (e.g. `ROOM-A`) must match `ROOM_ID` on the Pi.
 2. Run `python manage.py register_pi ROOM-A` and copy the two printed lines to the `.env` file on the Pi.
-3. Follow [iot/mosquitto/README.md](iot/mosquitto/README.md) and [iot/pi_admin/README.md](iot/pi_admin/README.md).
+3. Follow [iot/pi_admin/README.md](iot/pi_admin/README.md).
 
-### 4.8 Run the tests
+### 4.9 Run the tests
 
 ```bash
 python manage.py test
@@ -228,7 +242,8 @@ Phones only allow the camera on HTTPS, and the phone must be on the same Wi-Fi:
 2. The door opens from 10 minutes before the start, if the face matches, the student blinks, and the last session is over.
 3. The room camera takes one photo just before the first entry and one 2 minutes after the end.
 4. Clean: the deposit is refunded. New rubbish: it is kept. Unsure: an admin decides on the **Admin** page.
-5. Not coming keeps the deposit. Cancelling before the start returns it.
+5. No check-in before the end: the deposit is not refundable. Only cancelling before the start returns it.
+   If the Pi was offline, the booking also appears under Room checks, where an admin can still return the deposit.
 
 ### Payment (GrabPay through Stripe)
 

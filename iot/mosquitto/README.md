@@ -1,5 +1,7 @@
 # MQTT broker (Mosquitto)
 
+> You only need this if you do not want to use EMQX Cloud, see "MQTT broker" in the main ReadMe.
+
 The Pis send door scans to this broker and Django reads them from it. Run it on the same computer as Django
 (Ubuntu or WSL shown here). Port 8883 must be reachable for the Pis; nothing on a Pi has to be reachable.
 

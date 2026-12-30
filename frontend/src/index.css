@@ -246,7 +246,7 @@ main:has(.bar) { padding-bottom: 9rem; }
 .cards { display: grid; gap: 1rem; }
 .booking { display: grid; gap: 1.1rem; }
 .booking-head { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; justify-content: space-between; align-items: flex-start; }
-.timeline { display: grid; grid-template-columns: repeat(4, 1fr); font-size: 0.875rem; }
+.timeline { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; font-size: 0.875rem; }
 .timeline li { position: relative; display: grid; justify-items: center; align-content: start; gap: 0.35rem; text-align: center; color: var(--muted); padding: 0 0.2rem; }
 .timeline li + li::before { content: ''; position: absolute; top: 0.8rem; right: 50%; width: 100%; height: 2px; background: var(--line); }
 .timeline .done + li::before { background: var(--good); }
@@ -302,6 +302,10 @@ th { font-size: 0.875rem; color: var(--muted); white-space: nowrap; }
   .stacked td:not([data-label]) { display: block; }
   .stacked td:not([data-label])::before { content: none; }
 }
+/* The numbers of one Pi */
+.health { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem 1.5rem; margin: 0; }
+.health dt { color: var(--muted); font-size: 0.875rem; }
+.health dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pager { display: flex; gap: 1rem; align-items: center; justify-content: center; }
 .inspection { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem 1.5rem; }
 .inspection > div:last-child { display: grid; gap: 0.5rem; align-content: start; justify-items: start; }

@@ -59,3 +59,14 @@ export function Door({ open = false }) {
     </div>
   )
 }
+
+export function Pager({ data, setPage }) {
+  if (!data || data.pages < 2) return null
+  return (
+    <div className="pager">
+      <button disabled={data.page <= 1} onClick={() => setPage(data.page - 1)}>Newer</button>
+      <span>Page {data.page} of {data.pages}</span>
+      <button disabled={data.page >= data.pages} onClick={() => setPage(data.page + 1)}>Older</button>
+    </div>
+  )
+}

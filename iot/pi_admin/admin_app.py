@@ -11,7 +11,7 @@ from flask import (Flask, abort, flash, redirect, render_template, request,
 from werkzeug.security import check_password_hash
 
 import config
-from scan_logger import get_conn
+from scan_logger import find_scans, get_conn
 
 app = Flask(__name__)
 app.secret_key = config.SECRET_KEY
@@ -70,43 +70,16 @@ def dashboard():
     room = request.args.get("room", "").strip()
     page = max(int(request.args.get("page", 1) or 1), 1)
 
-    where, params = [], []
-    if date:
-        where.append("scanned_at LIKE ?")
-        params.append(f"{date}%")
-    if status in ("SUCCESS", "FAILED"):
-        where.append("status = ?")
-        params.append(status)
-    if room:
-        where.append("room_id = ?")
-        params.append(room)
-    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-
-    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    found = find_scans(date, status, room, page, PAGE_SIZE)
     conn = get_conn()
-    try:
-        total = conn.execute(f"SELECT COUNT(*) FROM scans {where_sql}", params).fetchone()[0]
-        rows = conn.execute(
-            f"SELECT * FROM scans {where_sql} ORDER BY scanned_at DESC LIMIT ? OFFSET ?",
-            params + [PAGE_SIZE, (page - 1) * PAGE_SIZE],
-        ).fetchall()
-        stats = conn.execute(
-            "SELECT COUNT(*) AS total, "
-            "SUM(status = 'SUCCESS') AS success, SUM(status = 'FAILED') AS failed "
-            "FROM scans WHERE scanned_at LIKE ?",
-            (f"{today}%",),
-        ).fetchone()
-        rooms = [r[0] for r in conn.execute("SELECT DISTINCT room_id FROM scans ORDER BY room_id")]
-    finally:
-        conn.close()
-
-    pages = max((total + PAGE_SIZE - 1) // PAGE_SIZE, 1)
+    rooms = [r[0] for r in conn.execute("SELECT DISTINCT room_id FROM scans ORDER BY room_id")]
+    conn.close()
     return render_template(
         "dashboard.html",
-        scans=[_format(r) for r in rows],
-        stats={"total": stats["total"] or 0, "success": stats["success"] or 0, "failed": stats["failed"] or 0},
+        scans=[_format(row) for row in found["scans"]],
+        stats=found["stats"],
         filters={"date": date, "status": status, "room": room},
-        rooms=rooms, page=page, pages=pages, total=total,
+        rooms=rooms, page=page, pages=found["pages"], total=found["total"],
         this_room=config.ROOM_ID,
     )
 

@@ -31,12 +31,13 @@ SERVER_URL = os.getenv("SERVER_URL", "http://localhost:8000").rstrip("/")
 DEVICE_KEY = os.getenv("DEVICE_KEY", "")
 STATE_FILE = DATA_DIR / "state.json"          # last copy of the bookings, used while offline
 
-# MQTT broker. The username is the room ID, the broker uses it to limit the topics.
-MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
+# MQTT broker (EMQX Cloud, or Mosquitto with the room ID as username)
+MQTT_HOST = os.getenv("MQTT_HOST") or "localhost"
 MQTT_PORT = int(os.getenv("MQTT_PORT", "8883"))
+MQTT_USERNAME = os.getenv("MQTT_USERNAME") or ROOM_ID
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
 MQTT_TLS = os.getenv("MQTT_TLS", "True") == "True"
-MQTT_CA_CERT = os.getenv("MQTT_CA_CERT", "") or None
+MQTT_CA_CERT = os.getenv("MQTT_CA_CERT", "") or None       # only needed for your own broker
 
 # Cameras: a number (0 = /dev/video0) or a video/image file for testing. Empty = no camera.
 DOOR_CAMERA = os.getenv("DOOR_CAMERA", "0")

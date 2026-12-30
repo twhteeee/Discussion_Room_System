@@ -143,7 +143,7 @@ export default function Rooms() {
           <div>
             <strong>{picked.room.name}, {range(picked.start, picked.end)}</strong>
             {problem ? <ErrorNote>{problem}</ErrorNote>
-              : <p>{day(picked.start)}, {hours} {hours === 1 ? 'hour' : 'hours'} · {money(picked.room.deposit_amount)} deposit, returned if the room is clean</p>}
+              : <p>{day(picked.start)}, {hours} {hours === 1 ? 'hour' : 'hours'} · {money(picked.room.deposit_amount)} deposit, returned if the room is clean. If you do not check in or cancel before {clock(picked.start)}, it is not refundable.</p>}
           </div>
           <button onClick={book} disabled={busy}>{busy ? 'Booking…' : 'Book and pay'}</button>
         </div>

@@ -73,6 +73,29 @@ def log_scan(face_img, status, person=None, confidence=None, reason="", room_id=
         conn.close()
 
 
+def find_scans(date="", status="", room="", page=1, size=50):
+    """One page of scans, newest first, with today's numbers. Used by both admin pages."""
+    filters = [("scanned_at LIKE ?", f"{date}%" if date else ""), ("room_id = ?", room),
+               ("status = ?", status if status in ("SUCCESS", "FAILED") else "")]
+    filters = [(sql, value) for sql, value in filters if value]
+    where = f"WHERE {' AND '.join(sql for sql, _ in filters)}" if filters else ""
+    values = [value for _, value in filters]
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    conn = get_conn()
+    try:
+        total = conn.execute(f"SELECT COUNT(*) FROM scans {where}", values).fetchone()[0]
+        rows = conn.execute(f"SELECT * FROM scans {where} ORDER BY scanned_at DESC LIMIT ? OFFSET ?",
+                            values + [size, (page - 1) * size]).fetchall()
+        stats = conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "SUM(status = 'SUCCESS') AS success, SUM(status = 'FAILED') AS failed "
+            "FROM scans WHERE scanned_at LIKE ?", (f"{today}%",)).fetchone()
+    finally:
+        conn.close()
+    return {"scans": [dict(row) for row in rows], "total": total, "page": page,
+            "pages": max((total + size - 1) // size, 1), "stats": {key: stats[key] or 0 for key in stats.keys()}}
+
+
 def _fake_face(label, ok):
     """Draw a placeholder 'face' picture for demo records."""
     img = np.full((200, 200, 3), (60, 60, 60), dtype=np.uint8)

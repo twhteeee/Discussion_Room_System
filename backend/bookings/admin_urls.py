@@ -10,4 +10,6 @@ urlpatterns = [
     path("inspections/<int:pk>/photo/<str:moment>/", views.InspectionPhotoView.as_view()),
     path("summary/", views.SummaryView.as_view()),
     path("rooms/", views.RoomStatusView.as_view()),
+    path("rooms/<int:pk>/pi/", views.PiView.as_view()),
+    path("rooms/<int:pk>/pi/photo/<int:scan>/", views.PiPhotoView.as_view()),
 ]

@@ -1,6 +1,8 @@
 """Tests without a camera, lock or network.  Run:  python -m unittest test_door"""
+import base64
 import json
 import tempfile
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -19,9 +21,11 @@ config.STATE_FILE = TEMP / "state.json"
 import access_rules  # noqa: E402
 import door_service  # noqa: E402
 import outbox  # noqa: E402
+import remote_admin  # noqa: E402
 import room_camera  # noqa: E402
+import secure  # noqa: E402
 from face_recognition.recognizer import BlinkCheck  # noqa: E402
-from scan_logger import get_conn  # noqa: E402
+from scan_logger import get_conn, log_scan  # noqa: E402
 
 ALI, MEI = np.eye(128)[0], np.eye(128)[1]
 FACE = np.array([200, 100, 150, 150] + [0] * 10 + [0.9], float)
@@ -154,6 +158,50 @@ class BlinkTest(unittest.TestCase):
         other = FACE.copy()
         other[0] += 100
         self.assertFalse(blink.update(other, OPEN, 3.7))
+
+
+class RemoteAdminTests(unittest.TestCase):
+    """The Pi admin page of the website."""
+
+    def setUp(self):
+        patcher = patch.object(config, "DEVICE_KEY", "secret")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        outbox.init()
+        conn = get_conn()
+        conn.execute("DELETE FROM scans")
+        conn.commit()
+        conn.close()
+        self.first = log_scan(FRAME, "SUCCESS", "Ali (A1)", 0.8, "Booking confirmed")
+        log_scan(None, "FAILED", None, 0.2, "Face not recognised")
+
+    def ask(self, request_id, **request):
+        result = remote_admin.answer(secure.encrypt("request", {"id": request_id} | request))
+        return secure.decrypt("reply", result[1]) if result else None
+
+    def test_scans(self):
+        reply = self.ask("a", what="scans")
+        self.assertEqual((reply["total"], reply["stats"]), (2, {"total": 2, "success": 1, "failed": 1}))
+        self.assertEqual({s["person"]: s["has_photo"] for s in reply["scans"]}, {"Ali (A1)": True, None: False})
+        self.assertIn("waiting", reply["health"])
+        self.assertEqual(self.ask("b", what="scans", status="FAILED")["total"], 1)
+        self.assertEqual(self.ask("c", what="scans", date="2020-01-01")["total"], 0)
+
+    def test_photo(self):
+        self.assertTrue(base64.b64decode(self.ask("d", what="photo", scan=self.first)["photo"]).startswith(b"\xff\xd8"))
+        self.assertIsNone(self.ask("e", what="photo", scan=9999)["photo"])
+
+    def test_ignored_requests(self):
+        request = secure.encrypt("request", {"id": "f", "what": "scans"})
+        self.assertIsNotNone(remote_admin.answer(request))
+        self.assertIsNone(remote_admin.answer(request))                                 # sent again
+        self.assertIsNone(self.ask("g", what="open the door"))
+        self.assertIsNone(remote_admin.answer(secure.encrypt("scan", {"id": "h", "what": "scans"})))
+        old = secure._box("request").encrypt_at_time(b'{"id": "i", "what": "scans"}', int(time.time()) - 120)
+        self.assertIsNone(remote_admin.answer(old))
+        with patch.object(config, "DEVICE_KEY", "another Pi"):
+            other = secure.encrypt("request", {"id": "j", "what": "scans"})
+        self.assertIsNone(remote_admin.answer(other))
 
 
 if __name__ == "__main__":

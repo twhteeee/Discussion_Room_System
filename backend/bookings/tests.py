@@ -1,6 +1,7 @@
-import json
+import base64
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -16,6 +17,7 @@ from rest_framework.test import APIClient
 from accounts.models import FaceEmbedding
 from payments import services as payments
 from payments.models import Payment
+from rooms import pi
 from rooms.models import Camera, Device, Room
 
 from . import rubbish, services
@@ -74,8 +76,12 @@ class BookingCase(Helpers, TestCase):
         data = {"event_id": str(uuid.uuid4()), "scanned_at": (at or self.start).isoformat(),
                 "user_id": booking.user_id, "booking_id": booking.pk, "granted": True,
                 "door": "OPENED", "reason": "Booking confirmed", "confidence": 0.8} | changes
-        handle_message(f"rooms/{self.room.code}/scan", json.dumps(data).encode())
+        self.send(data)
         return data
+
+    def send(self, data, kind="scan", topic="scan"):
+        """Like the Pi of ROOM-A does."""
+        handle_message(f"rooms/ROOM-A/{topic}", pi.encrypt(Device.hash_key(self.key), kind, data))
 
     def online_until(self, when):
         Device.objects.update(last_seen=when)
@@ -125,10 +131,16 @@ class BookingRuleTests(BookingCase):
         self.assertEqual(self.client.post(f"/api/bookings/{booking.pk}/cancel/").json()["status"], "CANCELLED")
         self.check(booking, "CANCELLED", "REFUND_PENDING")
 
+    def test_cancel_one_minute_before_the_start(self):
+        booking = self.paid()
+        services.cancel_booking(booking.pk, now=self.start - timedelta(minutes=1))
+        self.check(booking, "CANCELLED", "REFUND_PENDING")
+
     def test_cannot_cancel_after_start_or_for_others(self):
         booking = self.paid()
         with self.assertRaises(services.BookingError):
             services.cancel_booking(booking.pk, now=self.start)
+        self.check(booking, "CONFIRMED", "SUCCESS")
         self.client.force_authenticate(self.make_user("mei"))
         self.assertEqual(self.client.post(f"/api/bookings/{booking.pk}/cancel/").status_code, 404)
 
@@ -211,18 +223,73 @@ class DoorTests(BookingCase):
         booking = self.paid()
         self.scan(booking, user_id=None, booking_id=None, granted=False, door="NOT_OPENED", reason="Face not recognised")
         self.assertEqual(AccessLog.objects.get().result, "DENIED")
-        for topic, payload in [("rooms/ROOM-A/scan", b"not json"), ("rooms/ROOM-A/scan", b"[]"),
-                               ("rooms/NOPE/scan", b"{}"), ("rooms/ROOM-A/scan", b"\xff")]:
+        for topic, payload in [("rooms/ROOM-A/scan", b"not encrypted"), ("rooms/NOPE/scan", b"{}"),
+                               ("rooms/ROOM-A/scan", b"\xff")]:
             handle_message(topic, payload)
+        self.send([])
         self.assertEqual(AccessLog.objects.count(), 1)
 
     def test_a_pi_cannot_check_in_another_room(self):
         booking = self.paid()
-        Room.objects.create(code="ROOM-B", name="Room B", location="x", capacity=1)
-        data = json.dumps({"event_id": str(uuid.uuid4()), "scanned_at": self.start.isoformat(), "user_id": self.user.pk,
-                           "booking_id": booking.pk, "granted": True, "door": "OPENED", "reason": ""})
-        handle_message("rooms/ROOM-B/scan", data.encode())
+        room = Room.objects.create(code="ROOM-B", name="Room B", location="x", capacity=1)
+        other = Device.hash_key(Device.objects.create(room=room, name="Pi B").issue_key())
+        data = {"event_id": str(uuid.uuid4()), "scanned_at": self.start.isoformat(), "user_id": self.user.pk,
+                "booking_id": booking.pk, "granted": True, "door": "OPENED", "reason": ""}
+        for code in ("ROOM-B", "ROOM-A"):               # as itself, and pretending to be the Pi of room A
+            handle_message(f"rooms/{code}/scan", pi.encrypt(other, "scan", data))
         self.check(booking, "CONFIRMED", "SUCCESS")
+
+    def test_heartbeat(self):
+        self.send({}, kind="scan", topic="heartbeat")   # made for something else
+        old = pi._box(Device.hash_key(self.key), "heartbeat").encrypt_at_time(b"{}", int(time.time()) - 300)
+        handle_message("rooms/ROOM-A/heartbeat", old)
+        self.assertIsNone(Device.objects.get().last_seen)
+        self.send({}, kind="heartbeat", topic="heartbeat")
+        self.assertIsNotNone(Device.objects.get().last_seen)
+
+
+class PiAdminTests(BookingCase):
+    """The Pi admin page of the website, with a pretend Pi behind the MQTT broker."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = f"/api/admin/rooms/{self.room.pk}/pi/"
+        self.client.force_authenticate(self.make_user("boss", role="ADMIN"))
+        self.secret = Device.hash_key(self.key)
+
+    def get(self, url="", key=None, **changes):
+        def answer(link, code, request_id, payload):
+            self.request = pi.decrypt(self.secret, "request", payload, 60)
+            reply = {"id": request_id, "scans": [], "photo": base64.b64encode(JPEG).decode()} | changes
+            return pi.encrypt(key or self.secret, "reply", reply)
+        with patch.object(pi.Link, "ask", answer):
+            return self.client.get(self.url + url)
+
+    def test_scans_and_photo(self):
+        response = self.get("?date=2026-12-30&status=FAILED&page=2")
+        self.assertEqual((response.status_code, response.json()["code"]), (200, "ROOM-A"))
+        self.assertEqual([self.request[k] for k in ("what", "date", "status", "page")],
+                         ["scans", "2026-12-30", "FAILED", 2])
+        photo = self.get("photo/5/")
+        self.assertEqual((photo.content, photo["Cache-Control"]), (JPEG, "private, no-store"))
+        self.assertEqual(self.get("photo/5/", photo=None).status_code, 404)
+        self.assertEqual(self.get("?date=today").status_code, 400)
+
+    def test_answer_with_the_wrong_key_or_for_another_request(self):
+        self.assertEqual(self.get(key="other").status_code, 503)
+        self.assertEqual(self.get(id="another").status_code, 503)
+
+    def test_pi_offline(self):
+        with patch.object(pi.Link, "ask", side_effect=pi.PiError("The Pi is offline.")):
+            response = self.client.get(self.url)
+        self.assertEqual((response.status_code, response.json()["detail"]), (503, "The Pi is offline."))
+
+    def test_only_admins_and_only_registered_pis(self):
+        self.client.force_authenticate(self.user)
+        self.assertEqual([self.get().status_code, self.get("photo/5/").status_code], [403, 403])
+        self.client.force_authenticate(get_user_model().objects.get(username="boss"))
+        Device.objects.update(is_active=False)
+        self.assertEqual(self.get().status_code, 404)
 
 
 @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
@@ -283,13 +350,46 @@ class DepositTests(BookingCase):
         self.scan(booking)
         self.check(booking, "COMPLETED", "REFUND_PENDING")
 
-    def test_pi_offline_asks_an_admin(self):
+    def test_no_show_only_after_the_end(self):
         booking = self.paid()
-        services.finish_bookings(self.end + timedelta(minutes=5))
+        services.finish_bookings(self.end - timedelta(seconds=1))
         self.check(booking, "CONFIRMED", "SUCCESS")
-        services.finish_bookings(self.end + timedelta(hours=2))
-        self.check(booking, "NO_SHOW", "SUCCESS")
-        self.assertEqual(Inspection.objects.get().result, "UNSURE")
+
+    def test_working_pi_does_not_ask_an_admin(self):
+        self.paid()
+        self.online_until(self.end - timedelta(seconds=40))     # its last contact was just before the end
+        services.finish_bookings(self.end)
+        self.assertFalse(Inspection.objects.exists())
+
+    def test_pi_offline_keeps_the_deposit_but_an_admin_can_return_it(self):
+        booking = self.paid()
+        self.online_until(self.start)
+        services.finish_bookings(self.end)
+        self.check(booking, "NO_SHOW", "FORFEITED")
+        inspection = Inspection.objects.get()
+        self.assertEqual(inspection.result, "UNSURE")
+        self.client.force_authenticate(self.make_user("boss", role="ADMIN"))
+        self.client.post(f"/api/admin/inspections/{inspection.pk}/review/", {"clean": True}, format="json")
+        self.check(booking, "NO_SHOW", "REFUND_PENDING")
+
+    def test_offline_pi_sends_its_scan_later(self):
+        booking = self.paid()
+        services.finish_bookings(self.end)
+        self.scan(booking)
+        self.check(booking, "COMPLETED", "SUCCESS")
+
+    def test_checked_in_student_is_not_a_no_show(self):
+        booking = self.paid()
+        self.scan(booking)
+        services.finish_bookings(self.end)
+        self.check(booking, "COMPLETED", "SUCCESS")
+
+    def test_opening_my_bookings_applies_the_rule(self):
+        booking = self.paid()
+        past = timezone.now() - timedelta(hours=3)
+        Booking.objects.filter(pk=booking.pk).update(start_time=past, end_time=past + timedelta(hours=1))
+        [shown] = self.client.get("/api/bookings/").json()
+        self.assertEqual((shown["status"], shown["deposit_status"]), ("NO_SHOW", "FORFEITED"))
 
     def test_missing_photo_asks_an_admin(self):
         booking = self.paid()

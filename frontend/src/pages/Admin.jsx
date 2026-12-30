@@ -1,23 +1,13 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, errorText } from '../api'
 import { clock, clockSeconds, day, money, range } from '../format'
 import { useUi } from '../ui/context'
-import { Empty, ErrorNote, Segments, Skeleton, Tag } from '../ui/parts'
+import { Empty, ErrorNote, Pager, Segments, Skeleton, Tag } from '../ui/parts'
 import { useLoad } from '../useLoad'
 
 const DOOR = { OPENED: ['Opened', 'good'], FAILED: ['Lock failed', 'bad'], NOT_OPENED: ['Not opened', ''] }
 const RESULT = { PENDING: ['Waiting', ''], CLEAN: ['Clean', 'good'], DIRTY: ['Rubbish', 'bad'], UNSURE: ['Needs review', 'wait'] }
-
-function Pager({ data, setPage }) {
-  if (!data || data.pages < 2) return null
-  return (
-    <div className="pager">
-      <button disabled={data.page <= 1} onClick={() => setPage(data.page - 1)}>Newer</button>
-      <span>Page {data.page} of {data.pages}</span>
-      <button disabled={data.page >= data.pages} onClick={() => setPage(data.page + 1)}>Older</button>
-    </div>
-  )
-}
 
 function Scans({ rooms }) {
   const [filters, setFilters] = useState({ room: '', camera: '', door: '', date: '' })
@@ -77,6 +67,10 @@ function Scans({ rooms }) {
   )
 }
 
+// A student who did not come while the Pi was offline: the question is the door, not rubbish
+const NO_SHOW = { CLEAN: 'Deposit returned', DIRTY: 'Deposit kept' }
+const noShow = (item) => item.booking.status === 'NO_SHOW'
+
 function Checks() {
   const [result, setResult] = useState('UNSURE')
   const [page, setPage] = useState(1)
@@ -123,15 +117,15 @@ function Checks() {
             ))}
           </div>
           <div>
-            <Tag text={RESULT[item.result][0]} tone={RESULT[item.result][1]} />
+            <Tag text={(noShow(item) && NO_SHOW[item.result]) || RESULT[item.result][0]} tone={RESULT[item.result][1]} />
             <h2>{item.booking.room.name}, {day(item.booking.start_time)}, {range(item.booking.start_time, item.booking.end_time)}</h2>
             <p>{item.person.name} ({item.person.matric_no || 'no student ID'})</p>
             <p>{item.note}{item.reviewed_by && ` Decided by ${item.reviewed_by}.`}</p>
             {item.can_review && (
               <div className="actions">
-                <button onClick={() => review(item, true)}>Clean, return deposit</button>
-                {item.booking.deposit_status !== 'FORFEITED' &&
-                  <button className="quiet danger-text" onClick={() => review(item, false)}>Rubbish, keep deposit</button>}
+                <button onClick={() => review(item, true)}>{noShow(item) ? 'Return deposit' : 'Clean, return deposit'}</button>
+                {(item.booking.deposit_status !== 'FORFEITED' || item.result === 'UNSURE') &&
+                  <button className="quiet danger-text" onClick={() => review(item, false)}>{noShow(item) ? 'Keep deposit' : 'Rubbish, keep deposit'}</button>}
               </div>
             )}
           </div>
@@ -147,7 +141,7 @@ function RoomStatus({ rooms }) {
   return (
     <div className="table stacked" role="region" aria-label="Table" tabIndex={0}>
       <table>
-        <thead><tr><th>Room</th><th>Code</th><th>Cameras</th><th>Raspberry Pi</th></tr></thead>
+        <thead><tr><th>Room</th><th>Code</th><th>Cameras</th><th>Raspberry Pi</th><th>Admin page</th></tr></thead>
         <tbody>
           {rooms?.map((room) => {
             const online = room.last_seen && now - new Date(room.last_seen) < 3 * 60 * 1000
@@ -158,6 +152,7 @@ function RoomStatus({ rooms }) {
                 <td data-label="Cameras">{room.cameras.map((camera) => camera.name).join(', ') || 'None'}</td>
                 <td data-label="Raspberry Pi"><Tag text={online ? 'Online' : 'Offline'} tone={online ? 'good' : 'bad'} />
                   <small>{room.last_seen ? `last seen ${day(room.last_seen)}, ${clock(room.last_seen)}` : 'never connected'}</small></td>
+                <td data-label="Admin page">{room.has_pi ? <Link to={`/admin/pi/${room.id}`}>Open Pi admin</Link> : 'No Pi registered'}</td>
               </tr>
             )
           })}

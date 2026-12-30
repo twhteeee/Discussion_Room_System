@@ -1,9 +1,6 @@
-import json
 import logging
-import ssl
 import time
 
-import paho.mqtt.client as mqtt
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
@@ -11,30 +8,33 @@ from django.utils import timezone
 
 from bookings.serializers import ScanSerializer
 from bookings.services import record_scan
-from rooms.models import Device, Room
+from rooms import pi
+from rooms.models import Device
 
 logger = logging.getLogger(__name__)
 TOPICS = [("rooms/+/scan", 1), ("rooms/+/heartbeat", 0)]
+HEARTBEAT_AGE = 120      # seconds
 
 
 def handle_message(topic, payload):
-    """The broker only lets each Pi publish under its own room, so the room code in the topic can be trusted."""
+    """Only the Pi of this room has the key, so a message that can be decrypted really comes from it."""
     _, code, kind = topic.split("/")
-    room = Room.objects.filter(code=code).first()
-    if room is None:
-        logger.warning("Ignored a message from the unknown room %s", code)
+    device = Device.objects.select_related("room").filter(room__code=code, is_active=True).first()
+    if device is None:
+        logger.warning("Ignored a message from %s, which has no registered Pi", code)
         return
-    Device.objects.filter(room=room).update(last_seen=timezone.now())
+    # A scan may be old, because the Pi keeps it while it is offline. event_id stops it from being saved twice.
+    data = pi.decrypt(device.api_key_hash, kind, payload, max_age=HEARTBEAT_AGE if kind == "heartbeat" else None)
+    if data is None:
+        logger.warning("Ignored a %s from %s that is old or has the wrong key", kind, code)
+        return
+    Device.objects.filter(pk=device.pk).update(last_seen=timezone.now())
     if kind == "scan":
-        try:
-            serializer = ScanSerializer(data=json.loads(payload))
-        except ValueError:
-            logger.warning("Ignored a scan from %s that is not JSON", code)
-            return
+        serializer = ScanSerializer(data=data)
         if not serializer.is_valid():
             logger.warning("Ignored a bad scan from %s: %s", code, serializer.errors)
             return
-        log = record_scan(room, serializer.validated_data)
+        log = record_scan(device.room, serializer.validated_data)
         logger.info("%s", log)
 
 
@@ -45,12 +45,7 @@ class Command(BaseCommand):
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
         # A fixed id + clean_session=False: the broker keeps scans for us while this program is stopped.
         # manual_ack: a scan is only confirmed after it is saved in the database.
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="discussion-room-backend",
-                             clean_session=False, manual_ack=True)
-        if settings.MQTT_USERNAME:
-            client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
-        if settings.MQTT_TLS:
-            client.tls_set(ca_certs=settings.MQTT_CA_CERT, tls_version=ssl.PROTOCOL_TLS_CLIENT)
+        client = pi.new_client("discussion-room-backend", clean_session=False, manual_ack=True)
 
         def on_connect(client, userdata, flags, reason, properties):
             if reason.is_failure:

@@ -25,10 +25,10 @@ function moment(booking, now) {
   }
   if (now >= new Date(opens)) {
     return { title: 'You can go in now', to: end, label: 'Your booking ends in', open: true,
-      text: 'Look at the door camera and blink. The door opens by itself.' }
+      text: `Look at the door camera and blink. Check in before ${clock(end)}, or your deposit is not refundable.` }
   }
   return { title: 'Your next room', to: opens, label: 'The door opens for you in',
-    text: `Come from ${clock(opens)}. Look at the door camera and blink to open.` }
+    text: `Come from ${clock(opens)}. If you cannot come, cancel before ${clock(booking.start_time)} to get your deposit back.` }
 }
 
 function Pass({ booking, reload }) {
@@ -120,7 +120,7 @@ export default function Home() {
         <ul className="tips">
           <li><Icon name="clock" size={26} /><div><strong>Come up to 10 minutes early</strong><p>If somebody is still inside, the door opens for you when their time is over.</p></div></li>
           <li><Icon name="eye" size={26} /><div><strong>Look and blink</strong><p>Stand about 50 cm from the camera, take off your mask, and close both eyes for a moment.</p></div></li>
-          <li><Icon name="check" size={26} /><div><strong>Leave it clean</strong><p>The room is photographed before and after your booking. A clean room returns your deposit.</p></div></li>
+          <li><Icon name="check" size={26} /><div><strong>Leave it clean</strong><p>The room is photographed before and after your booking. A clean room returns your deposit. No check-in, no refund.</p></div></li>
         </ul>
       </section>
     </>

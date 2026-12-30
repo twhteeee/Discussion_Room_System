@@ -5,10 +5,13 @@ import ssl
 import time
 from pathlib import Path
 
+import certifi
 import paho.mqtt.client as mqtt
 import requests
 
 import config
+import remote_admin
+import secure
 from scan_logger import get_conn
 
 SCHEMA = """
@@ -46,16 +49,35 @@ def auth_header():
 class Sender:
     def __init__(self):
         self.mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"pi-{config.ROOM_ID}")
-        self.mqtt.username_pw_set(config.ROOM_ID, config.MQTT_PASSWORD)
+        self.mqtt.username_pw_set(config.MQTT_USERNAME, config.MQTT_PASSWORD)
         if config.MQTT_TLS:
-            self.mqtt.tls_set(ca_certs=config.MQTT_CA_CERT, tls_version=ssl.PROTOCOL_TLS_CLIENT)
+            self.mqtt.tls_set(ca_certs=config.MQTT_CA_CERT or certifi.where(), tls_version=ssl.PROTOCOL_TLS_CLIENT)
+        self.mqtt.on_connect = self.on_connect
+        self.mqtt.on_message = self.on_message
         self.mqtt.connect_async(config.MQTT_HOST, config.MQTT_PORT, keepalive=60)
         self.mqtt.loop_start()         # connects and reconnects in the background
         self.last_heartbeat = 0.0
 
+    def on_connect(self, client, userdata, flags, reason, properties):
+        if reason.is_failure:
+            print(f"The MQTT broker refused this Pi ({reason}). Check MQTT_USERNAME and MQTT_PASSWORD in .env")
+        else:
+            print("Connected to the MQTT broker")
+            client.subscribe(f"rooms/{config.ROOM_ID}/request", qos=1)
+
+    def on_message(self, client, userdata, message):
+        """The website asks for something to show on its Pi admin page."""
+        try:
+            result = remote_admin.answer(message.payload)
+        except Exception as error:         # a bad request must not stop the door
+            print(f"Pi admin page: {type(error).__name__}: {error}")
+            return
+        if result:
+            client.publish(f"rooms/{config.ROOM_ID}/reply/{result[0]}", result[1], qos=1)
+
     def run_once(self):
         if self.mqtt.is_connected() and time.time() - self.last_heartbeat > 60:
-            self.mqtt.publish(f"rooms/{config.ROOM_ID}/heartbeat", "{}")
+            self.mqtt.publish(f"rooms/{config.ROOM_ID}/heartbeat", secure.encrypt("heartbeat", {}))
             self.last_heartbeat = time.time()
         conn = get_conn()
         try:
@@ -74,7 +96,8 @@ class Sender:
         if item["kind"] == "scan":
             if not self.mqtt.is_connected():
                 return False
-            info = self.mqtt.publish(f"rooms/{config.ROOM_ID}/scan", item["payload"], qos=1)
+            info = self.mqtt.publish(f"rooms/{config.ROOM_ID}/scan",
+                                     secure.encrypt("scan", json.loads(item["payload"])), qos=1)
             try:
                 info.wait_for_publish(10)
             except (RuntimeError, ValueError):

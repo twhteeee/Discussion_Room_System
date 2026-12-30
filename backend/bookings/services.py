@@ -14,6 +14,7 @@ from .models import AccessLog, Booking, Inspection
 
 Status = Booking.Status
 Result = Inspection.Result
+PI_SILENT = timedelta(minutes=2)      # a working Pi contacts the server every 30 seconds
 
 
 class BookingError(Exception):
@@ -161,7 +162,7 @@ def _check_in(booking, scanned_at):
 
 # ---------- after the session ----------
 def finish_bookings(now=None):
-    """Close the sessions that have ended. Run every minute by the process_bookings command."""
+    """Close the sessions that have ended. Run by process_bookings and when a student opens their bookings."""
     now = now or timezone.now()
     timeout = timedelta(minutes=settings.INSPECTION_TIMEOUT_MINUTES)
     ended = Booking.objects.filter(end_time__lte=now, status__in=[Status.CONFIRMED, Status.CHECKED_IN])
@@ -171,14 +172,12 @@ def finish_bookings(now=None):
             if booking.status == Status.CHECKED_IN:
                 _set_status(booking, Status.COMPLETED)
             elif booking.status == Status.CONFIRMED:
+                # No check-in, no refund. If the Pi was offline and did open the door, its late scan corrects this
+                payments.forfeit(booking)
+                _set_status(booking, Status.NO_SHOW)
                 device = getattr(booking.room, "device", None)
-                if device and device.last_seen and device.last_seen >= booking.end_time:
-                    payments.forfeit(booking)
-                    _set_status(booking, Status.NO_SHOW)
-                elif now >= booking.end_time + timeout:
-                    # The Pi was not working, so nobody knows if the student came. Do not keep the money automatically.
-                    _set_status(booking, Status.NO_SHOW)
-                    _ask_admin(booking, "The Pi was offline, so attendance is unknown.")
+                if not (device and device.last_seen and device.last_seen >= booking.end_time - PI_SILENT):
+                    _ask_admin(booking, "No check-in, but the Pi was offline, so the door may not have worked.")
 
     silent = Booking.objects.filter(status=Status.COMPLETED, end_time__lte=now - timeout,
                                     payments__status="SUCCESS").exclude(inspection__result__in=[
